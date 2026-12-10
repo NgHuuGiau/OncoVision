@@ -26,6 +26,18 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  // Escape HTML để ngăn stored XSS khi hiển thị nội dung người dùng (patient_code, filename, …) vào innerHTML.
+  const escapeHtml = (unsafe) => {
+    if (unsafe == null) return '';
+    return String(unsafe)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  };
+
   const el = {
     sidebar: $('sidebar'),
     resultCol: $('resultCol'),
@@ -292,11 +304,120 @@
     document.querySelectorAll('.case-item').forEach((n) => n.classList.remove('active'));
   }
 
+  const MODALITY_LABELS = {
+    ct: 'CT', mri: 'MRI', xray: 'X-Quang', ultrasound: 'Siêu âm',
+    mammogram: 'Mammogram', endoscopy: 'Nội soi', colonoscopy: 'Nội soi đại tràng',
+    colposcopy: 'Ảnh soi cổ tử cung', pet_ct: 'PET/CT', eus: 'EUS',
+    histopathology: 'Giải phẫu bệnh',
+  };
+
+  function genericModality(label) {
+    if (!label) return '';
+    const map = {
+      'Mammogram': 'mammogram', 'Siêu âm vú': 'ultrasound', 'MRI vú': 'mri',
+      'X-quang ngực': 'xray', 'CT ngực': 'ct', 'MRI tuyến tiền liệt': 'mri',
+      'MRI trực tràng': 'mri', 'Nội soi đại tràng': 'colonoscopy',
+      'CT ngực-bụng-chậu': 'ct', 'EUS': 'eus', 'PET/CT': 'pet_ct', 'PET': 'pet_ct',
+      'Nội soi': 'endoscopy', 'Siêu âm': 'ultrasound', 'CT': 'ct', 'MRI': 'mri',
+      'MRI não': 'mri', 'CT sọ não': 'ct', 'PET/CT não': 'pet_ct',
+      'CT thận': 'ct', 'MRI thận': 'mri', 'Siêu âm thận': 'ultrasound',
+      'PET/CT thận': 'pet_ct', 'CT tụy': 'ct', 'MRI tụy': 'mri',
+      'PET/CT tụy': 'pet_ct', 'Siêu âm tuyến giáp': 'ultrasound',
+      'CT tuyến giáp': 'ct', 'MRI tuyến giáp': 'mri', 'PET/CT tuyến giáp': 'pet_ct',
+      'Ảnh soi cổ tử cung': 'colposcopy', 'Histopathology': 'histopathology',
+      'histopathology': 'histopathology', 'Histology': 'histopathology',
+      'histology': 'histopathology', 'Colonoscopy': 'colonoscopy',
+      'colonoscopy': 'colonoscopy',
+    };
+    if (map[label]) return map[label];
+    const lower = String(label).toLowerCase().trim();
+    if (MODALITY_LABELS[lower]) return lower;
+    if (lower.startsWith('pet')) return 'pet_ct';
+    if (lower.startsWith('ct')) return 'ct';
+    if (lower.startsWith('mri')) return 'mri';
+    if (lower.startsWith('eus')) return 'eus';
+    if (lower.includes('noi soi dai trang') || lower.includes('nội soi đại tràng')) return 'colonoscopy';
+    if (lower.includes('noi soi') || lower.includes('nội soi')) return 'endoscopy';
+    if (lower.includes('sieu am') || lower.includes('siêu âm')) return 'ultrasound';
+    if (lower.includes('x-quang') || lower.includes('x quang') || lower.includes('xquang') || lower.includes('xray')) return 'xray';
+    if (lower.includes('mammogram') || lower.includes('mammo')) return 'mammogram';
+    if (lower.includes('colposcopy') || lower.includes('soi co tu cung') || lower.includes('soi cổ tử cung') || lower.includes('soi')) return 'colposcopy';
+    if (lower.includes('histopath') || lower.includes('pathology') || lower.includes('histology')) return 'histopathology';
+    return '';
+  }
+
+  function mapModalityToAvailable(label, avail) {
+    const g = genericModality(label);
+    if (!g) return '';
+    if (avail.indexOf(g) !== -1) return g;
+    const equiv = {
+      endoscopy: ['colonoscopy'],
+      colonoscopy: ['endoscopy'],
+      histopathology: ['pathology', 'histopathology'],
+      pathology: ['histopathology'],
+    };
+    for (const alt of (equiv[g] || [])) {
+      if (avail.indexOf(alt) !== -1) return alt;
+    }
+    return '';
+  }
+
   function populateTargets() {
     if (!el.targetSelect) return;
-    el.targetSelect.innerHTML = targets.map((t) =>
+    el.targetSelect.innerHTML = '<option value="">-- Chọn nhóm ung thư --</option>' + targets.map((t) =>
       `<option value="${t.key}">${t.label}${t.model_ready ? '' : ' (Chưa sẵn sàng)'}</option>`
     ).join('');
+  }
+
+  function populateModalities(targetKey) {
+    if (!el.modalitySelect) return;
+    const t = targets.find((x) => x.key === targetKey);
+    const avail = (t && Array.isArray(t.available_modalities)) ? t.available_modalities : [];
+    const opts = ['<option value="">Tự động nhận diện</option>'];
+    if (avail.length) {
+      avail.forEach((k) => {
+        const label = MODALITY_LABELS[k] || k;
+        opts.push(`<option value="${k}">${label}</option>`);
+      });
+    } else {
+      ['ct', 'mri', 'xray', 'ultrasound', 'histopathology'].forEach((k) => {
+        opts.push(`<option value="${k}">${MODALITY_LABELS[k] || k}</option>`);
+      });
+    }
+    el.modalitySelect.innerHTML = opts.join('');
+  }
+
+  function showAutoDetectWarning(message) {
+    const warn = document.getElementById('autoDetectWarning');
+    if (warn) {
+      warn.textContent = message;
+      warn.classList.remove('hidden');
+    }
+  }
+
+  function hideAutoDetectWarning() {
+    const warn = document.getElementById('autoDetectWarning');
+    if (warn) warn.classList.add('hidden');
+  }
+
+  function validateAnalyzeForm() {
+    const target = el.targetSelect?.value;
+    const confidence = el.targetSelect?.dataset?.confidence || 0;
+    
+    if (!target) {
+      showAutoDetectWarning('⚠ Hệ thống không tự xác định được loại ung thư. Vui lòng chọn "Nhóm sàng lọc" trước khi phân tích.');
+      el.targetSelect?.focus();
+      return false;
+    }
+    
+    if (confidence < 0.3) {
+      showAutoDetectWarning('⚠ Tự động nhận diện độ tin cậy thấp (' + Math.round(confidence * 100) + '%). Vui lòng kiểm tra lại "Nhóm sàng lọc" và "Loại phim" trước khi phân tích.');
+    } else if (confidence < 0.5) {
+      showAutoDetectWarning('⚠ Tự động nhận diện độ tin cậy trung bình (' + Math.round(confidence * 100) + '%). Khuyến nghị kiểm tra lại trước khi phân tích.');
+    } else {
+      hideAutoDetectWarning();
+    }
+    return true;
   }
 
   async function loadStatus() {
@@ -342,12 +463,12 @@
     }
     el.caseList.innerHTML = filtered.map((c) => {
       const rCls = normalizeRisk(c.risk_level);
-      const mod = c.modality ? `<span class="mod-tag">${c.modality}</span>` : '';
-      const reg = c.body_region ? regionLabel(c.body_region) : 'Chưa phân loại';
+      const mod = c.modality ? `<span class="mod-tag">${escapeHtml(c.modality)}</span>` : '';
+      const reg = c.body_region ? regionLabel(escapeHtml(c.body_region)) : 'Chưa phân loại';
       return `
         <button type="button" class="case-item ${c.case_id === state.currentCaseId ? 'active' : ''}" data-id="${c.case_id}">
           <div class="case-item-top">
-            <span>${c.patient_code || `Ca #${c.case_id}`} <small style="color:var(--text-muted);font-weight:400;">#${c.case_id}</small></span>
+            <span>${escapeHtml(c.patient_code || `Ca #${c.case_id}`)} <small style="color:var(--text-muted);font-weight:400;">#${c.case_id}</small></span>
             <span class="risk-dot ${rCls}" title="${riskLabel(c.risk_level)}"></span>
           </div>
           <div class="case-item-sub">
@@ -370,7 +491,7 @@
       state.currentCaseId = c.case_id;
       state.currentTarget = c.body_region || state.currentTarget;
 
-      el.caseCrumb.innerHTML = `<strong>Ca: ${c.patient_code || `#${c.case_id}`}</strong><span>· ${[c.modality?.toUpperCase(), regionLabel(c.body_region)].filter(Boolean).join(' - ')}</span>`;
+      el.caseCrumb.innerHTML = `<strong>Ca: ${escapeHtml(c.patient_code || `Ca #${c.case_id}`)}</strong><span>· ${[c.modality?.toUpperCase(), regionLabel(escapeHtml(c.body_region))].filter(Boolean).join(' - ')}</span>`;
       showImageInViewport(`/api/cases/${c.case_id}/image`, false);
 
       const conf = c.average_confidence ? `${Math.round(c.average_confidence * 100)}%` : '-';
@@ -463,6 +584,7 @@
     if (!file) return;
     showAlert(el.uploadError, '');
     showAlert(el.analyzeError, '');
+    hideAutoDetectWarning();
     const fd = new FormData();
     fd.append('file', file);
     try {
@@ -472,15 +594,35 @@
 
       const src = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
       showImageInViewport(src, true);
-      el.caseCrumb.innerHTML = `<strong>${res.filename}</strong><span>· Sẵn sàng phân tích</span>`;
+      el.caseCrumb.innerHTML = `<strong>${escapeHtml(res.filename)}</strong><span>· Sẵn sàng phân tích</span>`;
 
-      if (res.detected_target && el.targetSelect) el.targetSelect.value = res.detected_target;
-      if (res.detected_modality && el.modalitySelect) el.modalitySelect.value = res.detected_modality;
+      if (res.detected_target && el.targetSelect) {
+        el.targetSelect.value = res.detected_target;
+        el.targetSelect.dataset.confidence = res.detected_confidence || 0;
+        populateModalities(res.detected_target);
+      } else {
+        populateModalities(el.targetSelect ? el.targetSelect.value : '');
+        el.targetSelect.dataset.confidence = 0;
+      }
+      if (res.detected_modality && el.modalitySelect) {
+        const avail = (targets.find((x) => x.key === (res.detected_target || (el.targetSelect && el.targetSelect.value))) || {}).available_modalities || [];
+        const key = mapModalityToAvailable(res.detected_modality, avail);
+        if (key) el.modalitySelect.value = key;
+      }
+
+      // Show/hide auto-detect warning based on confidence
+      const conf = res.detected_confidence || 0;
+      if (conf < 0.3) {
+        showAutoDetectWarning('⚠ Tự động nhận diện độ tin cậy thấp (' + Math.round(conf * 100) + '%). Vui lòng kiểm tra lại "Nhóm sàng lọc" và "Loại phim" trước khi phân tích.');
+      } else if (conf < 0.5) {
+        showAutoDetectWarning('⚠ Tự động nhận diện độ tin cậy trung bình (' + Math.round(conf * 100) + '%). Khuyến nghị kiểm tra lại trước khi phân tích.');
+      } else {
+        hideAutoDetectWarning();
+      }
     } catch (err) {
       showAlert(el.uploadError, err.message);
     }
-  }
-
+}
   function appendChatBubble(sender, text) {
     if (!el.chatLog) return;
     const empty = el.chatLog.querySelector('.empty-state');
@@ -506,7 +648,12 @@
     try {
       const fd = new FormData();
       fd.append('image_path', state.uploadedPath);
-      fd.append('target_key', el.targetSelect.value || 'brain');
+      const targetValue = el.targetSelect.value;
+      if (!targetValue) {
+        showAlert(el.analyzeError, 'Vui lòng chọn nhóm sàng lọc trước khi phân tích.');
+        return;
+      }
+      fd.append('target_key', targetValue);
       fd.append('modality', el.modalitySelect.value || '');
       fd.append('patient_code', el.patientCodeInput.value.trim() || 'WEB');
       fd.append('user_prompt', el.promptInput.value.trim());
@@ -527,7 +674,7 @@
       const reg = meta.suspected_cancer || el.targetSelect.value || '-';
       const conf = meta.average_confidence ? `${Math.round(meta.average_confidence * 100)}%` : '-';
 
-      el.caseCrumb.innerHTML = `<strong>Ca: ${pc}</strong><span>· ${mod.toUpperCase()} - ${regionLabel(reg)}</span>`;
+      el.caseCrumb.innerHTML = `<strong>Ca: ${escapeHtml(pc)}</strong><span>· ${escapeHtml(mod).toUpperCase()} - ${regionLabel(escapeHtml(reg))}</span>`;
       showResult({
         caseId: state.currentCaseId,
         patientCode: pc,
@@ -786,7 +933,26 @@
   });
   window.addEventListener('mouseup', () => { state.dragging = false; });
 
-  el.analyzeBtn?.addEventListener('click', runAnalyze);
+  el.targetSelect?.addEventListener('change', () => {
+    const prev = el.modalitySelect ? el.modalitySelect.value : '';
+    populateModalities(el.targetSelect.value);
+    if (el.modalitySelect && [...el.modalitySelect.options].some((o) => o.value === prev)) {
+      el.modalitySelect.value = prev;
+    } else if (el.modalitySelect) {
+      el.modalitySelect.value = '';
+    }
+    // Reset confidence when user manually changes target
+    if (el.targetSelect) {
+      el.targetSelect.dataset.confidence = 0;
+    }
+    hideAutoDetectWarning();
+  });
+
+  el.analyzeBtn?.addEventListener('click', () => {
+    if (validateAnalyzeForm()) {
+      runAnalyze();
+    }
+  });
   el.open3dBtn?.addEventListener('click', open3dViewer);
   el.close3dBtn?.addEventListener('click', () => el.anatomyModal.classList.remove('open'));
   el.anatomyModal?.addEventListener('click', (e) => {
@@ -885,6 +1051,7 @@
   });
 
   populateTargets();
+  populateModalities(el.targetSelect ? el.targetSelect.value : '');
   loadStatus();
   loadCases();
 })();

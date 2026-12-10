@@ -149,14 +149,16 @@
 
         {% if current_user.role != 'viewer' %}
         <div class="analyze-strip hidden" id="analyzeStrip">
-          <select id="targetSelect" class="select" title="Nhóm sàng lọc"></select>
+          <select id="targetSelect" class="select" title="Nhóm sàng lọc" required>
+            <option value="">-- Chọn nhóm ung thư --</option>
+          </select>
           <select id="modalitySelect" class="select" title="Loại phim">
             <option value="">Tự động nhận diện</option>
             <option value="ct">CT</option>
             <option value="mri">MRI</option>
             <option value="xray">X-Quang</option>
             <option value="ultrasound">Siêu âm</option>
-            <option value="pathology">Giải phẫu bệnh</option>
+            <option value="histopathology">Giải phẫu bệnh</option>
           </select>
           <input id="patientCodeInput" class="input" placeholder="Mã ca (VD: BN-012)">
           <input id="promptInput" class="input" placeholder="Ghi chú lâm sàng...">
