@@ -138,11 +138,25 @@ def probe_runtime_capability(path: str | Path, kind: str) -> tuple[bool, str]:
         return cached
     if kind == "classifier":
         try:
-            from medical.cnn_classifier import load_cnn_classifier
+            from medical.classifier import (
+                UltralyticsClassifierModel,
+                load_medical_classifier,
+            )
+            from medical.cnn_classifier import (
+                is_cnn_classifier_path,
+                load_cnn_classifier,
+            )
 
             # Probe không được dùng cache toàn cục: tránh ghim model vào GPU memory
             # khi chạy system_status trên mọi request /api/analyze.
-            load_cnn_classifier(source, use_cache=False)
+            if is_cnn_classifier_path(source):
+                load_cnn_classifier(source, use_cache=False)
+            else:
+                loaded = load_medical_classifier(source)
+                if isinstance(loaded, UltralyticsClassifierModel):
+                    import numpy as np
+
+                    loaded.predict(np.zeros((320, 320, 3), dtype=np.uint8), top_k=1)
         except Exception as exc:
             return False, f"không nạp được classifier ({_short(exc)})"
         result = (True, "")
