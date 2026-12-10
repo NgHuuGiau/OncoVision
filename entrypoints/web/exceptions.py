@@ -1,8 +1,7 @@
+"""Custom exceptions for web API with structured error handling."""
 from __future__ import annotations
 
 from fastapi import HTTPException
-
-"""Custom exceptions for web API with structured error handling."""
 
 
 class OncoVisionError(Exception):
