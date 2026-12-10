@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-collect_ignore = ["tests/manual"]
+collect_ignore = ["manual"]
 _project_root = Path(__file__).resolve().parent.parent
 collect_ignore.extend(
     str(_project_root / "tests" / name)

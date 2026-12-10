@@ -121,7 +121,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         with patch.object(web_shared, "get_medical_system_status", return_value=status) as status_mock:
             response = self.client.post(
                 "/api/analyze",
-                data={"image_path": ""},
+                data={"image_path": "", "target_key": "brain"},
                 headers={"X-CSRF-Token": self.csrf},
             )
         self.assertEqual(response.status_code, 400)
@@ -163,7 +163,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         ):
             response = clinician.post(
                 "/api/analyze",
-                data={"image_path": "scan.png"},
+                data={"image_path": "scan.png", "target_key": "brain"},
                 headers={"X-CSRF-Token": csrf},
             )
         self.assertEqual(response.status_code, 200, response.text)
@@ -183,7 +183,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         ):
             response = clinician.post(
                 "/api/analyze",
-                data={"image_path": "scan.png"},
+                data={"image_path": "scan.png", "target_key": "brain"},
                 headers={"X-CSRF-Token": csrf},
             )
         self.assertEqual(response.status_code, 400, response.text)
@@ -203,10 +203,30 @@ class WebCaseRoutesTests(unittest.TestCase):
         ):
             response = clinician.post(
                 "/api/analyze",
-                data={"image_path": "scan.png"},
+                data={"image_path": "scan.png", "target_key": "brain"},
                 headers={"X-CSRF-Token": csrf},
             )
         self.assertEqual(response.status_code, 500, response.text)
+
+    def test_analyze_missing_target_key_returns_400_vietnamese(self) -> None:
+        """Thiếu target_key phải trả 400 tiếng Việt, không phải 422 của FastAPI."""
+        clinician, csrf = self.login_as("clinician01", "ValidClinicianPass123!")
+        output_dir = Path(self._tmp.name) / "output"
+        output_dir.mkdir(exist_ok=True)
+        (output_dir / "scan.png").write_bytes(b"scan")
+        service = Mock()
+        with (
+            patch("entrypoints.web.upload_analyze.OUTPUT_DIR", output_dir),
+            patch("entrypoints.web.upload_analyze.get_medical_service", return_value=service),
+            patch("entrypoints.web.upload_analyze._require_ready_capability", return_value=None),
+        ):
+            response = clinician.post(
+                "/api/analyze",
+                data={"image_path": "scan.png"},
+                headers={"X-CSRF-Token": csrf},
+            )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("Chưa chọn nhóm ung thư", response.json()["detail"])
 
     def test_get_missing_case_returns_404(self) -> None:
         self.assertEqual(self.client.get("/api/cases/9999").status_code, 404)
@@ -228,7 +248,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         self.assertEqual(clinician.get("/api/cases/9999").status_code, 404)
         # Input không hợp lệ luôn trả 400 trước cả khi kiểm tra model.
         self.assertEqual(clinician.post(
-            "/api/analyze", data={"image_path": "not-used"}, headers={"X-CSRF-Token": clinician_csrf}
+            "/api/analyze", data={"image_path": "not-used", "target_key": "brain"}, headers={"X-CSRF-Token": clinician_csrf}
         ).status_code, 400)
         self.assertEqual(clinician.get(f"/api/cases/{self.case_id}/image").status_code, 404)
         submitted = clinician.post(

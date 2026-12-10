@@ -96,6 +96,63 @@ class CNNClassifierTests(unittest.TestCase):
             wrapper.predict(Path("scan.png"), top_k=1)
         self.assertEqual(load_mock.call_args.kwargs["image_size"], 96)
 
+    def test_allow_list_blocks_unknown_target(self) -> None:
+        """Test that loading a model for a target not in allow-list is blocked."""
+        import tempfile
+        from pathlib import Path
+
+        import torch
+
+        from medical.cnn_classifier import MedicalCNNClassifierWrapper
+        
+        # Create a model for a target NOT in allow-list (e.g., "nonexistent_cancer")
+        model = MedicalCNNClassifier(num_classes=2, backbone="resnet18", pretrained=False)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "nonexistent_model.pt"
+            torch.save({
+                "model_state_dict": model.state_dict(),
+                "class_labels": ("normal", "nodule"),
+                "backbone": "resnet18",
+                "num_classes": 2,
+                "target": "nonexistent_cancer",  # Not in allow-list
+            }, path)
+            
+            # Should be blocked by allow-list check
+            with self.assertRaises(RuntimeError) as cm:
+                MedicalCNNClassifierWrapper.load(path, device="cpu")
+            self.assertIn("not in allow-list", str(cm.exception))
+
+    def test_allow_list_blocks_key_mismatch_when_target_allowed(self) -> None:
+        """Test that key mismatch is still caught even when target is in allow-list."""
+        import tempfile
+        from pathlib import Path
+
+        import torch
+
+        from medical.cnn_classifier import MedicalCNNClassifierWrapper
+        
+        # Create a model for "brain" (which IS in allow-list) but with mismatched keys
+        model = MedicalCNNClassifier(num_classes=3, backbone="resnet18", pretrained=False)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "brain_bad_keys.pt"
+            # Corrupt the state dict by adding extra keys that don't exist in the model
+            state_dict = model.state_dict()
+            bad_state_dict = dict(state_dict)
+            bad_state_dict["extra_fake_key.weight"] = torch.randn(10, 10)
+            bad_state_dict["another_fake_key.bias"] = torch.randn(10)
+            torch.save({
+                "model_state_dict": bad_state_dict,
+                "class_labels": ("glioma", "meningioma", "pituitary"),
+                "backbone": "resnet18",
+                "num_classes": 3,
+                "target": "brain",  # IS in allow-list
+            }, path)
+            
+            # Should be blocked by key mismatch check even though target is allowed
+            with self.assertRaises(RuntimeError) as cm:
+                MedicalCNNClassifierWrapper.load(path, device="cpu")
+            self.assertIn("Key mismatch after remap", str(cm.exception))
+
     def test_detect_cnn_checkpoint(self) -> None:
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "cnn_model.pt"

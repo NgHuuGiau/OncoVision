@@ -249,12 +249,17 @@ class MedicalPipelineTests(unittest.TestCase):
                 overlay_dir=Path(temp_dir) / "overlay",
                 image_size=320,
                 validation_min_confidence=0.10,
-                target_model_root=target_root,
+                target_model_root=Path(temp_dir) / "cancers",
             )
+            (Path(temp_dir) / "cancers" / "brain" / "ct").mkdir(parents=True, exist_ok=True)
+            (Path(temp_dir) / "cancers" / "brain" / "ct" / "classifier.pt").write_bytes(b"weights")
+            (Path(temp_dir) / "cancers" / "brain" / "ct" / "detector.pt").write_bytes(b"weights")
             fake_result = SimpleNamespace(names={0: "lesion"}, boxes=[_FakeBox(0, 0.91, [20, 30, 100, 110])])
             analyzer = MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([fake_result]))
+            # Mock validation to return brain for this test
+            analyzer.validate_input = lambda _: ValidationResult(status="success", modality="ct", body_region="brain", body_region_confidence=0.9)
 
-            result = analyzer.analyze_image(image_path, patient_code="BN100", case_id=7)
+            result = analyzer.analyze_image(image_path, patient_code="BN100", case_id=7, target_key="brain")
 
             self.assertEqual(result.case_id, 7)
             self.assertTrue(result.processed_image.exists())
@@ -295,8 +300,12 @@ class MedicalPipelineTests(unittest.TestCase):
                     return super().predict(source, **kwargs)
 
             analyzer = MedicalImageAnalyzer(config=config, detector_backend=_CapturingDetector([fake_result]))
+            # Mock validation to return brain for this test
+            analyzer.validate_input = lambda _: ValidationResult(status="success", modality="ct", body_region="brain", body_region_confidence=0.9)
+            # Mock ensure_ready to avoid needing real model files
+            analyzer.ensure_ready = lambda *_, **__: Path(temp_dir) / "brain.pt"
 
-            result = analyzer.analyze_image(image_path, patient_code="BNRAW", case_id=8)
+            result = analyzer.analyze_image(image_path, patient_code="BNRAW", case_id=8, target_key="brain")
 
             self.assertIn((120, 160, 3), captured)
             self.assertEqual(len(result.detections), 1)
@@ -368,8 +377,8 @@ class MedicalPipelineTests(unittest.TestCase):
                 dataset.HighBit = 15
                 dataset.PixelRepresentation = 0
                 dataset.Modality = "CT"
-                dataset.SeriesDescription = "CT nguc"
-                dataset.BodyPartExamined = "CHEST"
+                dataset.SeriesDescription = "CT sọ não"
+                dataset.BodyPartExamined = "BRAIN"
                 dataset.PixelData = np.full((16, 16), value, dtype=np.uint16).tobytes()
                 dcmwrite(path, dataset, little_endian=True, implicit_vr=False)
 
@@ -397,7 +406,7 @@ class MedicalPipelineTests(unittest.TestCase):
 
             try:
                 with self.assertRaisesRegex(ValueError, "MISSING_3D_MODEL"):
-                    analyzer.analyze_image(root, patient_code="BN100", case_id=7)
+                    analyzer.analyze_image(root, patient_code="BN100", case_id=7, target_key="brain")
             finally:
                 analyzer._target_paths = original_target_paths
 
@@ -647,8 +656,9 @@ class MedicalPipelineTests(unittest.TestCase):
 
             findings = analyzer._detect_findings(np.zeros((64, 64, 3), dtype=np.uint8))
 
-        # Bbox bị clamp từ [-5, 4, 90, 80] trên ảnh 64x64 → (0, 4, 63, 63)
-        self.assertEqual(findings[0].bbox, (0, 4, 63, 63))
+        # Bbox bị clamp từ [-5, 4, 90, 80] trên ảnh 64x64 → (0, 4, 64, 64)
+        # Clamp dùng width/height (không -1) vì xyxy cho phép x2=width, y2=height
+        self.assertEqual(findings[0].bbox, (0, 4, 64, 64))
         # Bbox bị clamp nên không đáng tin
         self.assertFalse(findings[0].bbox_reliable)
         self.assertIsNotNone(analyzer._detector_backend)
@@ -656,7 +666,7 @@ class MedicalPipelineTests(unittest.TestCase):
     def test_normalize_bbox_rejects_zero_area_box(self) -> None:
         bbox, reliable = MedicalImageAnalyzer._normalize_bbox([4, 4, 4, 10], (20, 20, 3))
         self.assertIsNone(bbox)
-        self.assertTrue(reliable)
+        self.assertFalse(reliable)  # Box diện tích 0 → không đáng tin
 
     def test_normalize_bbox_ultralytics_xyxy_already_in_original_space(self) -> None:
         # Ultralytics boxes.xyxy đã ở tọa độ ảnh gốc, không cần scale từ imgsz.
@@ -684,8 +694,64 @@ class MedicalPipelineTests(unittest.TestCase):
         )
         self.assertIsNotNone(bbox)
         self.assertFalse(reliable)
-        # Tọa độ y2 nên bị clamp về 511
-        self.assertEqual(bbox[3], 511)
+        # Tọa độ y2 bị clamp về 512 (width/height, không -1)
+        self.assertEqual(bbox[3], 512)
+
+    def test_normalize_bbox_reliable_when_touching_edge(self) -> None:
+        # Bbox [151, 394, 328, 512] trên ảnh 512x512 — y2 = height (chạm mép dưới)
+        # xyxy cho phép x2=width, y2=height → KHÔNG bị clamp, đáng tin
+        bbox, reliable = MedicalImageAnalyzer._normalize_bbox(
+            [151, 394, 328, 512], (512, 512, 3)
+        )
+        self.assertEqual(bbox, (151, 394, 328, 512))
+        self.assertTrue(reliable)
+
+    def test_normalize_bbox_entirely_outside_image(self) -> None:
+        # Bbox hoàn toàn ngoài ảnh [700, 800, 800, 900] trên ảnh 512x512
+        # Sau clamp về width/height → diện tích 0 → trả về (None, False)
+        bbox, reliable = MedicalImageAnalyzer._normalize_bbox(
+            [700, 800, 800, 900], (512, 512, 3)
+        )
+        self.assertIsNone(bbox)
+        self.assertFalse(reliable)
+
+    def test_detect_findings_keeps_detection_without_bbox_when_outside_image(self) -> None:
+        # Detection có conf=0.9 nhưng bbox hoàn toàn ngoài ảnh
+        # Vẫn xuất hiện trong detections với bbox=None, bbox_reliable=False
+        # và vẫn tính vào risk_level
+        analyzer = MedicalImageAnalyzer(
+            config=MedicalImageAnalyzerConfig(
+                model_path=Path("model.pt"),
+                working_dir=Path("output/medical"),
+                reports_dir=Path("output/medical/reports"),
+                processed_dir=Path("output/medical/normalized_images"),
+                overlay_dir=Path("output/medical/processed_images"),
+            ),
+            detector_backend=_FakeDetector([]),
+        )
+        result = SimpleNamespace(
+            names={0: "lesion"},
+            boxes=[_FakeBox(0, 0.9, [700, 800, 800, 900])],  # hoàn toàn ngoài ảnh 512x512
+        )
+        # Gán trực tiếp detector đã có kết quả
+        analyzer._detector_backend = _FakeDetector([result])
+        analyzer._load_cnn_wrapper = lambda: None  # type: ignore[method-assign]
+
+        # Tạo ảnh 512x512 để _normalize_bbox dùng shape này
+        findings = analyzer._detect_findings(np.zeros((512, 512, 3), dtype=np.uint8))
+
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].label, "lesion")
+        self.assertAlmostEqual(findings[0].confidence, 0.9)
+        self.assertIsNone(findings[0].bbox)
+        self.assertFalse(findings[0].bbox_reliable)
+
+        # Vẫn tính vào _classify_findings
+        risk_level, suspected_malignant, recommendation, avg_conf = (
+            analyzer._classify_findings(findings)
+        )
+        self.assertEqual(avg_conf, 0.9)
+        self.assertIn(risk_level, ("low_suspicion", "indeterminate", "high_suspicion"))
 
     def test_evaluate_image_quality_uses_tissue_mask_for_mri_blur(self) -> None:
         analyzer = MedicalImageAnalyzer(
@@ -889,7 +955,8 @@ class MedicalPipelineTests(unittest.TestCase):
         self.assertEqual(p["bbox_source_image_size"], [512, 512])
 
     def test_detection_payloads_source_frame_only(self) -> None:
-        # Test khi không có source_frame_detections, bbox_source = bbox
+        # Test khi không có source_frame_detections và không có source_size
+        # bbox_source và bbox_source_image_size đều None
         from medical.pipeline import DetectionFinding
 
         det = DetectionFinding(
@@ -908,9 +975,70 @@ class MedicalPipelineTests(unittest.TestCase):
         p = payloads[0]
         self.assertEqual(p["bbox"], [100, 100, 200, 200])
         self.assertEqual(p["bbox_image_size"], [640, 640])
-        # Khi không có source, bbox_source = bbox (fallback)
-        self.assertEqual(p["bbox_source"], [100, 100, 200, 200])
+        # Không có source frame và không có source_size → bbox_source = None
+        self.assertIsNone(p["bbox_source"])
         self.assertIsNone(p["bbox_source_image_size"])
+
+    def test_detection_payloads_video_case(self) -> None:
+        # Test video/DICOM case: có source_size nhưng không có source_frame_detections
+        # (raw_image decode thất bại) → bbox_source = None, bbox_source_image_size = None
+        from medical.pipeline import DetectionFinding
+
+        det = DetectionFinding(
+            label="lesion", confidence=0.9,
+            bbox=(215, 458, 392, 576),  # canvas 640-space
+            bbox_reliable=True,
+        )
+        payloads = MedicalImageAnalyzer._detection_payloads(
+            report_detections=[det],
+            source_frame_detections=None,
+            coordinate_frame="normalized_canvas",
+            source_size=[512, 512],  # raw video frame size
+            canvas_size=[640, 640],
+        )
+        self.assertEqual(len(payloads), 1)
+        p = payloads[0]
+        # bbox là canvas coordinates
+        self.assertEqual(p["bbox"], [215, 458, 392, 576])
+        self.assertEqual(p["bbox_image_size"], [640, 640])
+        # Không có source frame → bbox_source = None
+        self.assertIsNone(p["bbox_source"])
+        self.assertIsNone(p["bbox_source_image_size"])
+        # coordinate_frame vẫn là normalized_canvas
+        self.assertEqual(p["coordinate_frame"], "normalized_canvas")
+    def test_detection_payloads_edge_touching_bbox(self) -> None:
+        # Bbox chạm mép dưới (y2=512) trong hệ source 512x512.
+        # Sau map sang canvas 640x640: +64 offset -> [215,458,392,576].
+        # 576 thuộc hệ canvas 640, hợp lệ; bbox_source [151,394,328,512] thuộc hệ source 512x512, hợp lệ.
+        from medical.pipeline import DetectionFinding
+
+        report_det = DetectionFinding(
+            label="lesion", confidence=0.9,
+            bbox=(215, 458, 392, 576),  # canvas 640-space
+            bbox_reliable=True,
+        )
+        source_det = DetectionFinding(
+            label="lesion", confidence=0.9,
+            bbox=(151, 394, 328, 512),  # source 512-space, y2=512 chạm mép
+            bbox_reliable=True,
+        )
+        payloads = MedicalImageAnalyzer._detection_payloads(
+            report_detections=[report_det],
+            source_frame_detections=[source_det],
+            coordinate_frame="normalized_canvas",
+            source_size=[512, 512],
+            canvas_size=[640, 640],
+        )
+        self.assertEqual(len(payloads), 1)
+        p = payloads[0]
+        # bbox canvas (576 thuộc hệ canvas 640, hợp lệ)
+        self.assertEqual(p["bbox"], [215, 458, 392, 576])
+        self.assertEqual(p["bbox_image_size"], [640, 640])
+        # bbox_source phải nằm trong 512x512, không vượt biên
+        self.assertEqual(p["bbox_source"], [151, 394, 328, 512])
+        self.assertEqual(p["bbox_source_image_size"], [512, 512])
+        self.assertTrue(p["bbox_reliable"])
+        self.assertEqual(p["coordinate_frame"], "normalized_canvas")
 
     def test_position_label_shows_image_size(self) -> None:
         # Test _position_label hiển thị kích thước ảnh cùng tọa độ
@@ -998,3 +1126,102 @@ class MedicalPipelineTests(unittest.TestCase):
             with patch("medical.validator._load_coco_guard_model", return_value=fake_coco):
                 with self.assertRaisesRegex(ValueError, "NON_MEDICAL_IMAGE"):
                     analyzer.analyze_image(image_path, patient_code="BNCAT2", target_key="brain")
+
+    def test_classify_findings_negative_labels_not_malignant(self) -> None:
+        """Nhãn phủ định (no_tumor, normal, benign...) không bao giờ suspected_malignant."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        for label, conf in [("no_tumor", 0.95), ("normal", 0.90), ("benign", 0.80), ("no_cancer", 0.99)]:
+            risk, malignant, _rec, _avg = analyzer._classify_findings(
+                [DetectionFinding(label=label, confidence=conf, bbox=None)]
+            )
+            self.assertFalse(malignant, f"{label}@{conf} không được gắn ác tính")
+            self.assertNotEqual(risk, "high_suspicion", f"{label}@{conf} không được high_suspicion")
+
+    def test_classify_findings_nonfinite_confidence_is_uncertain(self) -> None:
+        """Confidence NaN / ±inf trả về uncertain, không rơi vào nhánh ác tính và không sản xuất JSON-invalid."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        for conf in (float("nan"), float("inf"), float("-inf")):
+            risk, malignant, _rec, avg = analyzer._classify_findings(
+                [DetectionFinding(label="lesion", confidence=conf, bbox=None)]
+            )
+            self.assertEqual(risk, "uncertain")
+            self.assertFalse(malignant)
+            self.assertEqual(avg, 0.0)
+
+    def test_classify_findings_actual_lesion_still_malignant(self) -> None:
+        """Lesion thực sự ở confidence cao vẫn được cờ ác tính (không làm hỏng path hợp lệ)."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        risk, malignant, _rec, _avg = analyzer._classify_findings(
+            [DetectionFinding(label="lesion", confidence=0.9, bbox=None)]
+        )
+        self.assertEqual(risk, "high_suspicion")
+        self.assertTrue(malignant)
+
+    def test_active_target_key_reset_when_auto_detect_fails(self) -> None:
+        """_active_target_key không được tái dùng của request trước khi auto-detect thất bại."""
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            image_path = root / "input.jpg"
+            cv2.imwrite(str(image_path), np.full((120, 160, 3), 200, dtype=np.uint8))
+
+            config = MedicalImageAnalyzerConfig(
+                model_path=root / "model.pt",
+                working_dir=root / "work",
+                reports_dir=root / "reports",
+                processed_dir=root / "normalized",
+                overlay_dir=root / "overlay",
+                validation_min_confidence=0.10,
+                demo_mode=True,
+            )
+            analyzer = MedicalImageAnalyzer(config=config)
+            analyzer.validate_input = lambda _: ValidationResult(
+                status="success", modality="ct", body_region=None, body_region_confidence=0.0
+            )
+
+            with patch("medical.pipeline.analyzer.infer_medical_upload_context", return_value=(None, None)):
+                # Lần 1: target_key="breast" → _active_target_key = "breast"
+                analyzer.analyze_image(image_path, patient_code="BN1", target_key="breast")
+                self.assertEqual(analyzer._active_target_key, "breast")
+
+                # Lần 2: target_key=None, auto-detect thất bại → _active_target_key phải về None
+                analyzer.analyze_image(image_path, patient_code="BN2", target_key=None)
+                self.assertIsNone(analyzer._active_target_key)
+
+    def test_ensemble_cnn_failure_keeps_yolo_detections_unchanged(self) -> None:
+        """Khi CNN predict lỗi, ensemble phải trả về detections YOLO gốc (không làm tụt confidence)."""
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            image_path = root / "input.jpg"
+            cv2.imwrite(str(image_path), np.full((120, 160, 3), 200, dtype=np.uint8))
+
+            config = MedicalImageAnalyzerConfig(
+                model_path=root / "model.pt",
+                working_dir=root / "work",
+                reports_dir=root / "reports",
+                processed_dir=root / "normalized",
+                overlay_dir=root / "overlay",
+                validation_min_confidence=0.10,
+                ensemble_yolo_weight=0.4,
+                ensemble_cnn_weight=0.6,
+                demo_mode=True,
+            )
+            analyzer = MedicalImageAnalyzer(config=config)
+
+            yolo_dets = [
+                DetectionFinding(label="lesion", confidence=0.80, bbox=(10, 10, 100, 100)),
+                DetectionFinding(label="mass", confidence=0.75, bbox=(200, 200, 300, 300)),
+            ]
+
+            # CNN wrapper predict raise → ensemble phải trả về YOLO nguyên bản
+            class _BadCnn:
+                def predict(self, *a, **k):
+                    raise RuntimeError("CNN dead")
+
+            analyzer._load_cnn_wrapper = lambda: _BadCnn()
+            image = cv2.imread(str(image_path))
+            result = analyzer._ensemble_detections(image, yolo_dets)
+            self.assertEqual(len(result), 2)
+            self.assertEqual(result[0].label, "lesion")
+            self.assertEqual(result[0].confidence, 0.80)
+            self.assertEqual(result[1].label, "mass")
+            self.assertEqual(result[1].confidence, 0.75)

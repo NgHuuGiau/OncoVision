@@ -124,6 +124,16 @@ class WebAuthTests(unittest.TestCase):
         empty_db = WebAuthDatabase(self.root / "empty.db")
         self.assertEqual(empty_db.list_users(), [])
 
+    def test_crop_endpoint_requires_admin_authentication(self) -> None:
+        params = {"image_path": "missing.png", "bbox": "0,0,10,10"}
+        anonymous = TestClient(web_app.app, follow_redirects=False)
+        unauthenticated = anonymous.get("/api/crop", params=params)
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        authorized = self.client.get("/api/crop", params=params)
+        self.assertNotEqual(authorized.status_code, 401)
+        self.assertEqual(authorized.status_code, 404)
+
     def test_auth_pages_use_shared_theme_styles(self) -> None:
         anonymous = TestClient(web_app.app, follow_redirects=False)
         for path in ("/login", "/forgot-password"):

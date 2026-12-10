@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -162,9 +163,19 @@ class CancerRegistryTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             brain_dir = Path(temp_dir) / "brain"
             brain_dir.mkdir()
-            exported = torch.export.export(torch.nn.Identity(), (torch.zeros(1),))
+            exported = torch.export.export(torch.nn.Identity(), (torch.zeros(1, 1, 8, 8, 8),))
             torch.export.save(exported, str(brain_dir / "volume.pt2"))
-            (brain_dir / "volume.json").write_text("{}", encoding="utf-8")
+            valid_manifest = {
+                "task": "volume_classification",
+                "class_labels": ["normal", "tumor"],
+                "input_shape": [8, 8, 8],
+                "mask_threshold": 0.5,
+                "target": "brain",
+                "input_modalities": ["image"],
+                "segmentation_labels": [],
+                "segmentation_activation": "sigmoid"
+            }
+            (brain_dir / "volume.json").write_text(json.dumps(valid_manifest), encoding="utf-8")
             m = find_cancer_model("brain", base=Path(temp_dir))
         self.assertTrue(m["volume_ready"])
         self.assertTrue(m["runtime_ready"])

@@ -155,7 +155,7 @@ class RunMedicalTests(unittest.TestCase):
             },
         )()
         case_db_cls.return_value.save_case.return_value = 42
-        with patch("sys.argv", ["entrypoints.run_medical.py", "analyze", "--image", "sample.jpg", "--patient-code", "BN555"]), patch(
+        with patch("sys.argv", ["entrypoints.run_medical.py", "analyze", "--image", "sample.jpg", "--patient-code", "BN555", "--target", "brain"]), patch(
             "sys.stdout", new_callable=io.StringIO
         ) as stdout:
             self.assertEqual(run_medical.main(), 0)

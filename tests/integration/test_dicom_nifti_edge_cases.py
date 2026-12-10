@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 import entrypoints.web.shared as web_shared
 from app.web_auth import WebAuthDatabase, hash_password
 from entrypoints import web_app
-from medical.case_payloads import case_detections, case_localization_available
-from medical.chat_service import MedicalChatResponse, MedicalChatService
+from medical.chat_service import MedicalChatService
 from medical.storage import MedicalCaseDatabase
 
 
@@ -41,7 +39,9 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
         auth_db.create_user("clinician01", hash_password("ValidClinicianPass123!"), "clinician")
         patcher_auth = patch.object(web_shared, "_auth_db", auth_db)
         patcher_path = patch.object(web_shared, "CHAT_HISTORY_DB_PATH", db_path)
-        for p in (patcher_db, patcher_case, patcher_medical, patcher_auth, patcher_path):
+        # Route analyze dùng tham chiếu import trực tiếp trong upload_analyze, nên phải patch tại đó.
+        patcher_ready = patch("entrypoints.web.upload_analyze._require_ready_capability", lambda target: None)
+        for p in (patcher_db, patcher_case, patcher_medical, patcher_auth, patcher_path, patcher_ready):
             p.start()
             self.addCleanup(p.stop)
 
@@ -57,10 +57,9 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _create_dicom_file(self, path: Path, modality: str = "CT", body_part: str = "BRAIN") -> None:
-        import pydicom
+        import numpy as np
         from pydicom.dataset import Dataset
         from pydicom.uid import ExplicitVRLittleEndian
-        import numpy as np
 
         ds = Dataset()
         ds.PatientName = "Test^Patient"
@@ -90,7 +89,8 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
         data = np.random.rand(*shape).astype(np.float32)
         img = nib.Nifti1Image(data, np.eye(4))
         nib.save(img, str(path))
-    def test_upload_dicom_ct_accepted(self) -> None:
+    def test_upload_dicom_ct_rejected(self) -> None:
+        """CT brain DICOM upload rejected because gate checks allow-list at upload."""
         with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as f:
             dicom_path = Path(f.name)
         try:
@@ -98,11 +98,11 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
             with open(dicom_path, "rb") as f:
                 files = {"file": ("test_ct.dcm", f, "application/dicom")}
                 resp = self.client.post("/api/upload", files=files, headers={"X-CSRF-Token": self.csrf})
-            self.assertEqual(resp.status_code, 200)
+            # CT brain rejected at upload because DICOM tag CT, brain only supports MRI
+            self.assertEqual(resp.status_code, 400)
             body = resp.json()
-            self.assertTrue(body["ok"])
-            self.assertEqual(body["detected_target"], "brain")
-            self.assertEqual(body["detected_modality"].lower(), "ct")
+            self.assertFalse(body["ok"])
+            self.assertIn("chỉ hỗ trợ mri", body["detail"].lower())
         finally:
             dicom_path.unlink(missing_ok=True)
 
@@ -197,9 +197,9 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as f:
             dicom_path = Path(f.name)
         try:
-            self._create_dicom_file(dicom_path, modality="CT", body_part="BRAIN")
+            self._create_dicom_file(dicom_path, modality="MR", body_part="BRAIN")
             with open(dicom_path, "rb") as f:
-                files = {"file": ("test_ct.dcm", f, "application/dicom")}
+                files = {"file": ("test_mri.dcm", f, "application/dicom")}
                 upload_resp = self.client.post("/api/upload", files=files, headers={"X-CSRF-Token": self.csrf})
             self.assertEqual(upload_resp.status_code, 200)
             upload_data = upload_resp.json()
@@ -209,7 +209,7 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
                 "image_path": stored_path,
                 "patient_code": "TEST_DICOM_001",
                 "target_key": "brain",
-                "modality": "ct",
+                "modality": "mri",
                 "patient_age": "50",
                 "patient_sex": "M",
                 "clinical_note": "Test DICOM upload",
@@ -219,6 +219,64 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
             analyze_data = analyze_resp.json()
             self.assertTrue(analyze_data["ok"])
             self.assertIn("conversation_id", analyze_data)
+        finally:
+            dicom_path.unlink(missing_ok=True)
+
+    def test_upload_dicom_ct_brain_rejected_at_analyze(self) -> None:
+        """CT brain DICOM: upload correctly rejects (400) because gate checks allow-list at upload."""
+        with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as f:
+            dicom_path = Path(f.name)
+        try:
+            self._create_dicom_file(dicom_path, modality="CT", body_part="BRAIN")
+            with open(dicom_path, "rb") as f:
+                files = {"file": ("test_ct.dcm", f, "application/dicom")}
+                upload_resp = self.client.post("/api/upload", files=files, headers={"X-CSRF-Token": self.csrf})
+            # Gate rejects CT brain at upload because DICOM tag says CT, brain only supports MRI
+            self.assertEqual(upload_resp.status_code, 400)
+            body = upload_resp.json()
+            self.assertFalse(body["ok"])
+            self.assertIn("chỉ hỗ trợ mri", body["detail"].lower())
+        finally:
+            dicom_path.unlink(missing_ok=True)
+
+    def test_upload_dicom_filename_hint_mri_tag_ct_detected_as_ct(self) -> None:
+        """File named like MRI but DICOM tag says CT: modality_source must be 'dicom', modality must be CT."""
+        import numpy as np
+        from pydicom.dataset import Dataset
+        from pydicom.uid import ExplicitVRLittleEndian
+
+        # Create DICOM with CT tag but MRI-sounding filename
+        ds = Dataset()
+        ds.PatientName = "Test^Patient"
+        ds.PatientID = "TEST002"
+        ds.Modality = "CT"
+        ds.BodyPartExamined = "BRAIN"
+        ds.Rows = 64
+        ds.Columns = 64
+        ds.BitsAllocated = 16
+        ds.BitsStored = 12
+        ds.HighBit = 11
+        ds.PixelRepresentation = 0
+        ds.SamplesPerPixel = 1
+        ds.PhotometricInterpretation = "MONOCHROME2"
+        ds.PixelData = np.random.randint(0, 4095, (64, 64), dtype=np.uint16).tobytes()
+        ds.file_meta = Dataset()
+        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.2"
+        ds.file_meta.MediaStorageSOPInstanceUID = "1.2.3.4.5.6.7.8.9"
+        ds.file_meta.ImplementationClassUID = "1.2.3.4.5.6.7.8.9"
+
+        from medical.dataset import infer_medical_upload_context_with_source
+        with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as f:
+            dicom_path = Path(f.name)
+        ds.save_as(str(dicom_path), enforce_file_format=True, little_endian=True, implicit_vr=False)
+
+        try:
+            target_key, modality, target_source, modality_source = infer_medical_upload_context_with_source(str(dicom_path))
+            # DICOM tag CT must win over filename hint MRI
+            self.assertEqual(modality, "CT")
+            self.assertEqual(modality_source, "dicom")
+            self.assertEqual(target_key, "brain")
         finally:
             dicom_path.unlink(missing_ok=True)
 
