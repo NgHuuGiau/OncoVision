@@ -248,6 +248,21 @@ def _medical_upload_suffix(path: Path) -> str:
     return path.suffix.lower()
 
 
+_TIMESTAMP_PREFIX_PATTERN = re.compile(r"^\d{8}_\d{6}_[a-f0-9]{10}_(.+)$")
+
+
+def _extract_original_filename(filename: str) -> str:
+    """Extract original filename from stored filename with timestamp prefix.
+    
+    Stored format: {timestamp}_{token}_{original_filename}
+    e.g., 20261128_202026_95c6d11475_Te-me_136.jpg -> Te-me_136.jpg
+    """
+    match = _TIMESTAMP_PREFIX_PATTERN.match(filename)
+    if match:
+        return match.group(1)
+    return filename
+
+
 def _normalize_medical_text(text: str) -> str:
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"[^a-z0-9]+", " ", ascii_text.lower()).strip()
@@ -255,6 +270,12 @@ def _normalize_medical_text(text: str) -> str:
 
 def _collect_medical_text(path: Path) -> str:
     parts = [path.name, *path.parts[-3:]]
+    
+    # If filename has timestamp prefix, also include the original filename
+    original_name = _extract_original_filename(path.name)
+    if original_name != path.name:
+        parts.append(original_name)
+    
     if path.is_dir():
         try:
             candidate = resolve_medical_upload_path(path)
@@ -341,25 +362,31 @@ def infer_medical_upload_context(path: str | Path) -> tuple[str | None, str | No
     return target_key, modality
 
 
-def supported_medical_modalities_for_target(target_key: str | None) -> tuple[str, ...]:
-    if target_key is None:
-        return ()
-    return SUPPORTED_MEDICAL_MODALITIES_BY_TARGET_KEY.get(target_key, ())
+def infer_medical_upload_context_with_source(
+    path: str | Path,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """
+    Giống infer_medical_upload_context nhưng thêm nguồn suy luận:
+    (target_key, modality, target_source, modality_source)
 
+    Nguồn có thể là: "filename_hint", "dicom", "pixel_guess",
+    "classifier_guess", "modality_mapping", "fallback", None.
+    """
+    source = Path(path)
+    raw_text = _collect_medical_text(source)
+    normalized = _normalize_medical_text(raw_text)
 
-def _infer_medical_modality(source: Path, normalized_text: str) -> str | None:
-    padded = f" {normalized_text} "
-    for label, terms in _MODALITY_HINTS:
-        if any(term in padded for term in terms):
-            return label
-
+    # --- Modality source ---
+    # Kiểm tra DICOM tag TRƯỚC (ưu tiên cao nhất)
+    modality = None
+    modality_source: str | None = None
+    
     if source.is_file() and _medical_upload_suffix(source) == ".dcm":
         pydicom_module: Any = None
         try:
             from importlib import import_module
-
             pydicom_module = import_module("pydicom")
-        except ImportError:# pragma: no cover
+        except ImportError:
             pass
         if pydicom_module is not None:
             try:
@@ -367,10 +394,99 @@ def _infer_medical_modality(source: Path, normalized_text: str) -> str | None:
                 dicom_modality = str(getattr(dataset, "Modality", "")).upper()
                 mapped = _DICOM_MODALITY_MAP.get(dicom_modality)
                 if mapped:
+                    modality = mapped
+                    modality_source = "dicom"
+            except Exception:
+                pass
+    
+    # Nếu chưa có từ DICOM, thử tên file
+    if modality is None:
+        raw_text = _collect_medical_text(source)
+        normalized = _normalize_medical_text(raw_text)
+        modality = _infer_medical_modality_from_text(normalized)
+        if modality is not None:
+            modality_source = "filename_hint"
+
+    # Nếu vẫn chưa có, thử pixel analysis
+    if modality is None:
+        pixel_modality = guess_modality_from_pixels(path)
+        if pixel_modality:
+            modality = pixel_modality
+            modality_source = "pixel_guess"
+
+    # --- Target source ---
+    target_key = _infer_medical_target_key(normalized if 'normalized' in locals() else _normalize_medical_text(_collect_medical_text(source)), modality)
+    target_source: str | None = None
+    if target_key is not None:
+        target_source = "filename_hint"
+
+    if target_key is None:
+        clf_target, clf_modality = guess_cancer_from_pixels(path)
+        if clf_target is not None:
+            target_key = clf_target
+            target_source = "classifier_guess"
+            if clf_modality is not None and clf_modality:
+                modality = clf_modality
+                modality_source = "classifier_guess"
+
+    if target_key is None and modality is not None:
+        if modality in _MODALITY_TO_TARGET_KEY:
+            generic_modalities = {
+                "CT", "MRI", "Siêu âm", "Nội soi", "X-quang ngực", "PET/CT", "PET"
+            }
+            if modality not in generic_modalities:
+                target_key = _MODALITY_TO_TARGET_KEY[modality]
+                target_source = "modality_mapping"
+
+    return target_key, modality, target_source, modality_source
+
+
+def supported_medical_modalities_for_target(target_key: str | None) -> tuple[str, ...]:
+    if target_key is None:
+        return ()
+    return SUPPORTED_MEDICAL_MODALITIES_BY_TARGET_KEY.get(target_key, ())
+
+
+def _infer_medical_modality_from_text(normalized_text: str) -> str | None:
+    """Trích xuất modality chỉ từ text (tên file, metadata), không đọc DICOM tag."""
+    padded = f" {normalized_text} "
+    for label, terms in _MODALITY_HINTS:
+        if any(term in padded for term in terms):
+            return label
+    return None
+
+
+def _infer_medical_modality(source: Path, normalized_text: str) -> str | None:
+    """Ưu tiên: DICOM tag > tên file > pixel analysis"""
+    
+    # 1. DICOM tag (ưu tiên cao nhất cho file .dcm)
+    if source.is_file() and _medical_upload_suffix(source) == ".dcm":
+        pydicom_module: Any = None
+        try:
+            from importlib import import_module
+            pydicom_module = import_module("pydicom")
+        except ImportError:
+            pass
+        if pydicom_module is not None:
+            try:
+                dataset = pydicom_module.dcmread(str(source), stop_before_pixels=True, force=True)
+                dicom_modality = str(getattr(dataset, "Modality", "")).upper()
+                dicom_body_part = str(getattr(dataset, "BodyPartExamined", "")).upper()
+                mapped = _DICOM_MODALITY_MAP.get(dicom_modality)
+                if mapped:
+                    # Nếu có BodyPartExamined, thử xây dựng label cụ thể (ví dụ: "CT" + "CHEST" → "CT ngực")
+                    if dicom_body_part:
+                        target_from_body = _DICOM_BODY_PART_TO_TARGET.get(dicom_body_part)
+                        if target_from_body:
+                            for label, target in _MODALITY_TO_TARGET_KEY.items():
+                                if target == target_from_body and label.startswith(mapped + " "):
+                                    return label
                     return mapped
             except Exception:
                 pass
-    return None
+    
+    # 2. Tên file / metadata text
+    return _infer_medical_modality_from_text(normalized_text)
 
 
 def guess_modality_from_pixels(image_path: str | Path) -> str | None:
@@ -1096,7 +1212,10 @@ def _load_nifti_volume(source: Path) -> np.ndarray:
         raise RuntimeError("Không đọc được NIfTI. Hãy cài đặt nibabel để mở file .nii/.nii.gz.") from exc
 
     image = nib.load(str(source))
-    volume = np.asanyarray(image.dataobj)
+    dataobj = getattr(image, "dataobj", None)
+    if dataobj is None:
+        raise ValueError("NIfTI file thiếu dataobj.")
+    volume = np.asanyarray(dataobj)
     if volume.ndim == 4:
         volume = volume[..., 0]
     return _limit_volume_slices(np.asarray(volume), max_slices=256)

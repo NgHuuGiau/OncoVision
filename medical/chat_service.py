@@ -9,6 +9,7 @@ from typing import Literal
 from medical.cancer_catalog import supported_cancer_labels, supported_cancer_modalities
 from medical.case_payloads import build_detection_metadata
 from medical.compliance import MEDICAL_DISCLAIMER
+from medical.exceptions import TargetNotAllowedError
 from medical.pipeline import MedicalImageAnalyzer
 from medical.reporting import update_case_report_case_id
 from medical.storage import MedicalCaseDatabase
@@ -44,6 +45,8 @@ class MedicalChatService:
         user_prompt: str = "",
         target_key: str | None = None,
         modality: str | None = None,
+        target_source: str | None = None,
+        modality_source: str | None = None,
         patient_age: str | None = None,
         patient_sex: str | None = None,
         clinical_note: str | None = None,
@@ -56,6 +59,18 @@ class MedicalChatService:
                 target_key=target_key,
                 requested_modality=modality,
                 progress_callback=progress_callback,
+            )
+        except TargetNotAllowedError as exc:
+            reply_text = (
+                f"❌ **Không được phép** — Mã BN: {patient_code}\n\n"
+                f"Chi tiết: {exc}\n\n"
+                f"*{MEDICAL_DISCLAIMER}*"
+            )
+            return MedicalChatResponse(
+                reply_text=reply_text,
+                attachment_path=None,
+                attachment_kind=None,
+                metadata_json="{}",
             )
         except ValueError as exc:
             message = str(exc)
@@ -82,6 +97,8 @@ class MedicalChatService:
             user_prompt=user_prompt,
             requested_target=target_key,
             requested_modality=modality,
+            target_source=target_source,
+            modality_source=modality_source,
         )
         case_id = self.case_db.save_case(
             patient_code=result.patient_code,
@@ -157,6 +174,13 @@ class MedicalChatService:
             "volume_mask_path": str(result.volume_mask_path) if result.volume_mask_path else None,
             "requested_target": target_key,
             "requested_modality": modality,
+            "target_source": target_source,
+            "modality_source": modality_source,
+            "user_selected_target_warning": (
+                "Nhóm ung thư do người dùng chọn. Hệ thống không kiểm tra ảnh có thuộc cơ quan này hay không."
+                if target_key and target_source not in (None, "dicom", "classifier_guess")
+                else None
+            ),
         }
         top_detections = result.detections[:3]
         if result.detections:

@@ -35,6 +35,8 @@ def build_detection_metadata(
     user_prompt: str = "",
     requested_target: str | None = None,
     requested_modality: str | None = None,
+    target_source: str | None = None,
+    modality_source: str | None = None,
 ) -> dict[str, Any]:
     metadata = {
         "normalized_image": str(result.normalized_image),
@@ -71,6 +73,8 @@ def build_detection_metadata(
         "volume_mask_path": (
             str(result.volume_mask_path) if getattr(result, "volume_mask_path", None) else None
         ),
+        "target_source": target_source,
+        "modality_source": modality_source,
     }
     if user_prompt:
         metadata["user_prompt"] = user_prompt

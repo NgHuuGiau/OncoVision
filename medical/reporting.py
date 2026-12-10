@@ -92,6 +92,10 @@ def _write_case_report_files(json_path: Path, md_path: Path, payload: dict[str, 
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(_markdown_report(payload), encoding="utf-8")
     json_path.with_suffix(".html").write_text(_html_report(payload), encoding="utf-8")
+    # Giới hạn quyền truy cập file báo cáo chỉ chủ sở hữu (0o600) để bảo vệ PHI.
+    for path in (json_path, md_path, json_path.with_suffix(".html")):
+        if path.exists():
+            os.chmod(path, 0o600)
 
 
 def write_case_report(output_dir: str | Path, payload: dict[str, Any], *, generate_pdf: bool = False) -> tuple[Path, Path, Path | None]:
@@ -152,11 +156,13 @@ def export_case_pdf(output_dir: str | Path, payload: dict[str, Any], pdf_path: s
     weasyprint = _try_import("weasyprint")
     if weasyprint is not None:
         weasyprint.HTML(string=html_source, base_url=str(target_dir)).write_pdf(str(pdf_path))
+        os.chmod(pdf_path, 0o600)
         return pdf_path
 
     reportlab_modules = _try_import_reportlab()
     if reportlab_modules is not None:
         _render_pdf_with_reportlab(pdf_path, payload, reportlab_modules)
+        os.chmod(pdf_path, 0o600)
         return pdf_path
 
     raise ImportError(
@@ -296,6 +302,26 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
 
     warning_items = "".join(f"<br/>&bull; {html.escape(str(w))}" for w in quality_warnings) or "Không có cảnh báo chất lượng ảnh."
 
+    # Modality source warning for PDF
+    modality_source = payload.get("modality_source")
+    modality_warning_text = ""
+    if modality_source in ("fallback", "pixel_guess", "classifier_guess"):
+        modality_warning_text = (
+            "⚠️ CẢNH BÁO: Modality này được hệ thống suy đoán tự động (không phải do người dùng chọn). "
+            "Kết quả có thể không chính xác nếu ảnh không thuộc loại được đoán. "
+            "Vui lòng chọn lại modality chính xác nếu cần."
+        )
+
+    # User-selected target warning for PDF
+    target_key = payload.get("requested_target")
+    target_source = payload.get("target_source")
+    target_warning_text = ""
+    if target_key and target_source not in (None, "dicom", "classifier_guess"):
+        target_warning_text = (
+            "⚠️ CẢNH BÁO: Nhóm ung thư do người dùng chọn. Hệ thống không kiểm tra ảnh có thuộc cơ quan này hay không. "
+            "Kết quả chỉ có ý nghĩa nếu ảnh thực tế là ảnh của nhóm ung thư đã chọn."
+        )
+
     story = [
         Paragraph("Báo cáo kết quả phân tích hình ảnh y khoa", title_style),
         Spacer(1, 0.4 * cm),
@@ -306,10 +332,19 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
         Spacer(1, 0.4 * cm),
         Paragraph("Chất lượng ảnh", heading_style),
         Paragraph(warning_items, body_style),
+        Spacer(1, 0.4 * cm),
+    ]
+    if modality_warning_text:
+        story.append(Paragraph(modality_warning_text, body_style))
+        story.append(Spacer(1, 0.2 * cm))
+    if target_warning_text:
+        story.append(Paragraph(target_warning_text, body_style))
+        story.append(Spacer(1, 0.2 * cm))
+    story.extend([
         PageBreak(),
         Paragraph("Lưu ý quan trọng", heading_style),
         Paragraph(html.escape(str(payload.get("disclaimer", MEDICAL_DISCLAIMER))), disclaimer_style),
-    ]
+    ])
 
     doc.build(story)
 
@@ -349,6 +384,8 @@ def _html_report(payload: dict[str, Any]) -> str:
     processed_uri = _as_file_uri(payload.get("processed_image"))
     source_path = payload.get("source_image") or "-"
     processed_path = payload.get("processed_image") or "-"
+    source_uri = _as_file_uri(payload.get("source_image"))
+    processed_uri = _as_file_uri(payload.get("processed_image"))
     source_section = (
         f'<div class="image-card"><h3>Ảnh gốc</h3><p><strong>Đường dẫn:</strong> {html.escape(str(source_path))}</p><img src="{html.escape(source_uri)}" alt="Source image" /></div>'
         if source_uri
@@ -378,6 +415,27 @@ def _html_report(payload: dict[str, Any]) -> str:
     risk_colors = {"high": "#b91c1c", "medium": "#92400e", "low": "#166534", "uncertain": "#4b5563"}
     risk_color = risk_colors.get(risk, "#4b5563")
     assessment = _risk_label(risk) if payload.get("clinical_assessment_available") else "Chưa đánh giá"
+
+    # Modality source warning
+    modality_source = payload.get("modality_source")
+    modality_warning = ""
+    if modality_source in ("fallback", "pixel_guess", "classifier_guess"):
+        modality_warning = (
+            '<p class="warning"><strong>⚠️ CẢNH BÁO:</strong> Modality này được hệ thống suy đoán tự động (không phải do người dùng chọn). '
+            'Kết quả có thể không chính xác nếu ảnh không thuộc loại được đoán. '
+            'Vui lòng chọn lại modality chính xác nếu cần.</p>'
+        )
+    
+    # User-selected target warning
+    target_key = payload.get("requested_target")
+    target_source = payload.get("target_source")
+    target_warning = ""
+    if target_key and target_source not in (None, "dicom", "classifier_guess"):
+        target_warning = (
+            '<p class="warning"><strong>⚠️ CẢNH BÁO:</strong> Nhóm ung thư do người dùng chọn. Hệ thống không kiểm tra ảnh có thuộc cơ quan này hay không. '
+            'Kết quả chỉ có ý nghĩa nếu ảnh thực tế là ảnh của nhóm ung thư đã chọn.</p>'
+        )
+
     return f"""<!DOCTYPE html>
 <html lang=\"vi\">
 <head>
@@ -454,7 +512,9 @@ def _html_report(payload: dict[str, Any]) -> str:
       <ul class="warning-list">{warning_rows}</ul>
     </div>
     <div class="disclaimer"><h2>Legal Notice</h2><p>{html.escape(str(payload.get('disclaimer', '')))}</p></div>
-  </div>
+  {modality_warning}
+  {target_warning}
+</div>
 </body>
 </html>
 """
@@ -468,10 +528,30 @@ def _pdf_report_html(payload: dict[str, Any]) -> str:
         for item in detections
     ) or '<tr><td colspan="3">Model không trả về nhãn dự đoán.</td></tr>'
     warning_rows = "".join(f"<li>{html.escape(str(warning))}</li>" for warning in quality_warnings) or "<li>Không có cảnh báo chất lượng ảnh.</li>"
-    source_uri = _as_file_uri(payload.get("source_image"))
-    processed_uri = _as_file_uri(payload.get("processed_image"))
+    
+    # Modality source warning
+    modality_source = payload.get("modality_source")
+    modality_warning = ""
+    if modality_source in ("fallback", "pixel_guess", "classifier_guess"):
+        modality_warning = (
+            '<p class="warning"><strong>⚠️ CẢNH BÁO:</strong> Modality này được hệ thống suy đoán tự động (không phải do người dùng chọn). '
+            'Kết quả có thể không chính xác nếu ảnh không thuộc loại được đoán. '
+            'Vui lòng chọn lại modality chính xác nếu cần.</p>'
+        )
+    
+    # User-selected target warning
+    target_key = payload.get("requested_target")
+    target_source = payload.get("target_source")
+    target_warning = ""
+    if target_key and target_source not in (None, "dicom", "classifier_guess"):
+        target_warning = (
+            '<p class="warning"><strong>⚠️ CẢNH BÁO:</strong> Nhóm ung thư do người dùng chọn. Hệ thống không kiểm tra ảnh có thuộc cơ quan này hay không. '
+            'Kết quả chỉ có ý nghĩa nếu ảnh thực tế là ảnh của nhóm ung thư đã chọn.</p>'
+        )
     source_path = payload.get("source_image") or "-"
     processed_path = payload.get("processed_image") or "-"
+    source_uri = _as_file_uri(payload.get("source_image"))
+    processed_uri = _as_file_uri(payload.get("processed_image"))
     source_section = (
         f'<div class="image-card"><h3>Ảnh gốc</h3><p><strong>Đường dẫn:</strong> {html.escape(str(source_path))}</p><img src="{html.escape(source_uri)}" alt="Source image" /></div>'
         if source_uri
@@ -550,6 +630,8 @@ def _pdf_report_html(payload: dict[str, Any]) -> str:
   <ul>{warning_rows}</ul>
   <div class=\"image-grid\">{source_section}{processed_section}{_segmentation_mask_section(payload)}</div>
   {gradcam_block}
+  {modality_warning}
+  {target_warning}
   <div class=\"page-break\"></div>
   <div class=\"disclaimer\">
     <h2>Lưu ý quan trọng</h2>
@@ -574,6 +656,38 @@ def _markdown_report(payload: dict[str, Any]) -> str:
         risk_display = "Chưa có đánh giá lâm sàng"
     elif risk_display == "uncertain":
         risk_display = "Chưa xác định"
+
+    # Source info
+    target_source = payload.get("target_source")
+    modality_source = payload.get("modality_source")
+    source_info_lines = []
+    if target_source:
+        source_info_lines.append(f"- Target source: {target_source}")
+    if modality_source:
+        source_info_lines.append(f"- Modality source: {modality_source}")
+    source_info_text = "\n".join(source_info_lines) if source_info_lines else "- Không có thông tin nguồn."
+
+    # Modality source warning
+    modality_warning = ""
+    if modality_source in ("fallback", "pixel_guess", "classifier_guess"):
+        modality_warning = (
+            "\n"
+            "⚠️ CẢNH BÁO: Modalidad này được hệ thống suy đoán tự động (không phải do người dùng chọn). "
+            "Kết quả có thể không chính xác nếu ảnh không thuộc loại được đoán. "
+            "Vui lòng chọn lại modality chính xác nếu cần.\n"
+        )
+    
+    # User-selected target warning
+    target_key = payload.get("requested_target")
+    target_source = payload.get("target_source")
+    target_warning = ""
+    if target_key and target_source not in (None, "dicom", "classifier_guess"):
+        target_warning = (
+            "\n"
+            "⚠️ CẢNH BÁO: Nhóm ung thư do người dùng chọn. Hệ thống không kiểm tra ảnh có thuộc cơ quan này hay không. "
+            "Kết quả chỉ có ý nghĩa nếu ảnh thực tế là ảnh của nhóm ung thư đã chọn.\n"
+        )
+
     return (
         "# Medical Imaging Case Report\n\n"
         f"- Case ID: {payload.get('case_id', '-')}\n"
@@ -587,12 +701,18 @@ def _markdown_report(payload: dict[str, Any]) -> str:
         f"- Processed image: {payload.get('processed_image', '-')}\n"
         f"- Segmentation mask: {payload.get('segmentation_mask_path') or '-'}\n\n"
         f"- Volume mask (NPZ): {payload.get('volume_mask_path') or '-'}\n\n"
+        "## Source Information\n"
+        f"{source_info_text}\n\n"
         "## Model predictions\n"
         f"{detection_lines}\n\n"
         "## Image Quality\n"
         f"{quality_lines}\n\n"
+        f"{modality_warning}"
+        f"{target_warning}"
         "## Recommendation\n"
         f"{payload.get('recommendation', '-')}\n\n"
         "## Legal Notice\n"
         f"{MEDICAL_DISCLAIMER}\n"
     )
+
+
