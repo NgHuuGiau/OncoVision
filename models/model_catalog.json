@@ -102,17 +102,17 @@
       "type": "classifier",
       "modality": "ultrasound",
       "path": "cancers/breast/ultrasound/classifier.pt",
-      "size_bytes": 94371473,
+      "size_bytes": 28417144,
       "framework": "torch-state",
       "labels": [
         "normal",
         "benign",
         "malignant"
       ],
-      "input_size": 320,
-      "backbone": "resnet50",
+      "input_size": 224,
+      "backbone": "densenet121",
       "status": "ready",
-      "notes": "ResNet50 cho siĂªu Ă¢m vĂº"
+      "notes": "DenseNet121 (CC-BY-4.0, theshoaibme/panorgan-oncology-breast-ultrasound-classifier) - 95.0% trên 484 ảnh E:/data/breast"
     },
     {
       "key": "breast",
