@@ -8,18 +8,18 @@
       "type": "classifier",
       "modality": "mri",
       "path": "cancers/brain/classifier.pt",
-      "size_bytes": 110398202,
-      "framework": "torch-state",
+      "size_bytes": 3191234,
+      "framework": "ultralytics-yolo-classify",
       "labels": [
         "glioma",
         "meningioma",
-        "no_tumor",
+        "notumor",
         "pituitary"
       ],
-      "input_size": 512,
-      "backbone": "convnext_tiny",
+      "input_size": 224,
+      "backbone": "yolo11-cls",
       "status": "ready",
-      "notes": "ConvNeXt-Tiny, 4 loáº¡i u nĂ£o, FP16 trĂªn GPU, TTA"
+      "notes": "YOLO classification (MIT, findingmllll/yolov11-brain-tumor-mri), 98.3% trên 1000 ảnh não E:/data/brain"
     },
     {
       "key": "brain",
