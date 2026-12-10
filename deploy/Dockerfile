@@ -11,7 +11,7 @@ FROM nvidia/cuda:12.6.0-runtime-ubuntu22.04 AS base
 
 # Install system dependencies (deduplicated packages)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3.10 python3.10-venv python3.10-dev \
+    python3.11 python3.11-venv python3.11-dev \
     libglib2.0-0 libsm6 libxext6 libxrender-dev \
     libgl1-mesa-glx \
     ffmpeg \
@@ -28,7 +28,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV ONCOVISION_HOST=0.0.0.0
 
 # Install Python
-RUN python3.10 -m venv /opt/venv
+RUN python3.11 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Upgrade pip
@@ -87,4 +87,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8000/healthz || exit 1
 
 # Default command: web app (desktop camera UI needs a display, không chạy trong container)
-CMD ["python", "web_app.py"]
+CMD ["python", "entrypoints/web_app.py"]

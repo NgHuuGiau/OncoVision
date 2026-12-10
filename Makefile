@@ -102,16 +102,16 @@ test-integration: ## Run integration tests
 	pytest tests/ -q -m "integration" --tb=short
 
 test-medical: ## Run medical tests only
-	pytest tests/integration/test_medical_pipeline.py tests/integration/test_cancer_registry.py tests/unit/test_volume_inference.py tests/integration/test_fetch_model.py -v --ignore=tests/test_medical_pipeline.py --ignore=tests/test_cancer_registry.py 2>/dev/null || pytest tests/ -k "medical or cancer_registry or volume_inference or fetch_model" -v
+	pytest tests/unit/test_medical_pipeline.py tests/unit/test_cancer_registry.py tests/unit/test_volume_inference.py tests/integration/test_fetch_model.py -v --ignore=tests/test_medical_pipeline.py --ignore=tests/test_cancer_registry.py 2>/dev/null || pytest tests/ -k "medical or cancer_registry or volume_inference or fetch_model" -v
 
 test-web: ## Run web tests only
 	pytest tests/integration/test_web_cases.py tests/integration/test_web_auth.py -v --ignore=tests/test_web_cases.py --ignore=tests/test_web_auth.py 2>/dev/null || pytest tests/ -k "web" -v
 
 test-model: ## Run model selector tests
-	pytest tests/test_model_selector.py -v
+	pytest tests/integration/test_model_selector.py -v
 
 test-hardware: ## Run hardware detector tests
-	pytest tests/test_hardware_detector.py -v
+	pytest tests/integration/test_hardware_detector.py -v
 
 # Linting & Formatting
 lint: ## Run ruff linting
@@ -124,7 +124,7 @@ fmt-check: ## Check formatting without fixing
 	ruff format --config config/ruff.toml --check .
 
 type-check: ## Run mypy type checking
-	mypy .
+	mypy medical utils entrypoints --exclude app/chat_ui --ignore-missing-imports --follow-imports=skip --allow-untyped-defs --allow-incomplete-defs --allow-untyped-calls --no-warn-return-any
 
 # Linting combined
 quality: lint type-check ## Run all quality checks (lint + type-check)

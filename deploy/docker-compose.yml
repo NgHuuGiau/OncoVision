@@ -22,6 +22,11 @@ services:
       - PYTHONPATH=/app
       - PYTHONUNBUFFERED=1
       - PYTHONDONTWRITEBYTECODE=1
+      # Đặt ONCOVISION_SESSION_SECRET (>=32 ký tự) trong .env để giữ phiên đăng nhập qua restart.
+      # Nếu ONCOVISION_ENV=production thì bắt buộc SESSION_SECRET và ONCOVISION_COOKIE_SECURE=1 (HTTPS).
+      - ONCOVISION_ENV=${ONCOVISION_ENV:-}
+      - ONCOVISION_SESSION_SECRET=${ONCOVISION_SESSION_SECRET:-}
+      - ONCOVISION_COOKIE_SECURE=${ONCOVISION_COOKIE_SECURE:-0}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
@@ -47,6 +52,9 @@ services:
       - PYTHONPATH=/app
       - PYTHONUNBUFFERED=1
       - PYTHONDONTWRITEBYTECODE=1
+      - ONCOVISION_ENV=${ONCOVISION_ENV:-}
+      - ONCOVISION_SESSION_SECRET=${ONCOVISION_SESSION_SECRET:-}
+      - ONCOVISION_COOKIE_SECURE=${ONCOVISION_COOKIE_SECURE:-0}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
