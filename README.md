@@ -95,7 +95,7 @@ OncoVision/
 ├── static/           # CSS/JS cho web
 ├── templates/        # Jinja2 templates
 ├── config/           # YAML, Alembic, ruff
-├── tests/            # 466 unit and integration tests
+├── tests/            # 489 unit and integration tests
 └── utils/            # Helper: console, terminal UI, file, camera
 ```
 
@@ -150,7 +150,7 @@ python entrypoints/run_medical.py plan-validation --sensitivity 0.90 --specifici
 | Web UI (FastAPI) | ✅ `python entrypoints/web_app.py` |
 | Desktop (QtWebEngine) | ✅ `python entrypoints/run_chat.py` |
 | Desktop EXE | ✅ `python scripts/setup_build.py build_exe` |
-| Test suite | ✅ **466 tests** |
+| Test suite | ✅ **489 tests** |
 
 > **Lưu ý**: Mặc định chỉ nhóm **brain/MRI** được phép phân tích (allow-list trong `config/medical_settings.yaml`). Các nhóm ung thư còn lại mở dần khi model đã được validate. Volume 3D chưa có model dùng được (cần export `.pt2` + manifest hợp lệ), kết quả chỉ hỗ trợ sàng lọc, chưa có kiểm định lâm sàng độc lập.
 
