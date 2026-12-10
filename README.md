@@ -144,7 +144,7 @@ python entrypoints/run_medical.py plan-validation --sensitivity 0.90 --specifici
 | Modality Classifier | ✅ ResNet18, 6 loại MedNIST, **99.93% acc** |
 | 11 Classifier ung thư | ✅ 14 classifier cho 11 nhóm |
 | 16 Detector ung thư | ✅ 15/16 hoạt động (thyroid INVALID — tự bỏ qua) |
-| Volume 3D | ⚠️ Manifest + checkpoint đã đặt, loader hỗ trợ U-Net 3D; kết quả cần bác sĩ xác nhận |
+| Volume 3D | ⏳ Chưa có model 3D dùng được — manifest có nhưng checkpoint chưa export sang `.pt2` hợp lệ |
 | Catalog 11 nhóm | ✅ 11/11 có model file; chỉ **brain/MRI** được phép inference mặc định (allow-list), các nhóm còn lại mở dần khi validate xong |
 | Model manifests | ✅ 31 manifests |
 | Web UI (FastAPI) | ✅ `python entrypoints/web_app.py` |
@@ -152,7 +152,7 @@ python entrypoints/run_medical.py plan-validation --sensitivity 0.90 --specifici
 | Desktop EXE | ✅ `python scripts/setup_build.py build_exe` |
 | Test suite | ✅ **466 tests** |
 
-> **Lưu ý**: Mặc định chỉ nhóm **brain/MRI** được phép phân tích (allow-list trong `config/medical_settings.yaml`). Các nhóm ung thư còn lại mở dần khi model đã được validate. Volume 3D đã có manifest + checkpoint, loader hỗ trợ U-Net 3D, kết quả chỉ hỗ trợ sàng lọc, chưa có kiểm định lâm sàng độc lập.
+> **Lưu ý**: Mặc định chỉ nhóm **brain/MRI** được phép phân tích (allow-list trong `config/medical_settings.yaml`). Các nhóm ung thư còn lại mở dần khi model đã được validate. Volume 3D chưa có model dùng được (cần export `.pt2` + manifest hợp lệ), kết quả chỉ hỗ trợ sàng lọc, chưa có kiểm định lâm sàng độc lập.
 
 ## Medical Pipeline
 
