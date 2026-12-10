@@ -36,13 +36,16 @@ def register_pages_routes(app):
         from entrypoints.web.shared import _cached_medical_status
         medical = _cached_medical_status()
         from medical.dataset import available_medical_modalities_for_target
+        from medical.pipeline.config import build_default_medical_analyzer_config
+        allowed_models = build_default_medical_analyzer_config().allowed_models
         cancer_targets = [
             {
                 "key": t.key,
                 "label": t.label,
                 "modalities": list(t.modalities),
                 "available_modalities": list(available_medical_modalities_for_target(t.key)),
-                "model_ready": medical.target_capabilities.get(t.key, {}).get("runtime_ready", False),
+                "model_ready": (t.key in allowed_models)
+                and medical.target_capabilities.get(t.key, {}).get("runtime_ready", False),
                 "capabilities": medical.target_capabilities.get(t.key, {}),
             }
             for t in COMMON_CANCER_TARGETS
@@ -91,6 +94,7 @@ def register_pages_routes(app):
         auth_db.clear_login_failures(username, remote_addr)
         request.session.clear()
         request.session["user_id"] = user.id
+        request.session["session_version"] = user.session_version
         _request_csrf_token(request)
         audit.log_login(user=username, success=True, ip_address=remote_addr)
         return RedirectResponse("/", status_code=303)

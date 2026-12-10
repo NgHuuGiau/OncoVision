@@ -31,7 +31,6 @@ from entrypoints.web.shared import (
     logger,
     require_authenticated,
 )
-
 from utils.terminal_encoding import ensure_utf8_console
 
 ensure_utf8_console()
@@ -148,9 +147,81 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 from fastapi.templating import Jinja2Templates
 
+from entrypoints.web.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    ConfigurationError,
+    InferenceError,
+    ModelNotReadyError,
+    NotFoundError,
+    OncoVisionError,
+    PayloadTooLargeError,
+    RateLimitError,
+    ValidationError,
+)
 from entrypoints.web.shared import TEMPLATES_DIR
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+def _create_onco_exception_handler(status_code: int):
+    async def handler(request: Request, exc: OncoVisionError):
+        if "text/html" in request.headers.get("accept", "") and not request.url.path.startswith("/api/"):
+            return templates.TemplateResponse(
+                request, "500.html" if status_code >= 500 else "400.html",
+                {"request": request, "detail": exc.message},
+                status_code=status_code
+            )
+        return JSONResponse(
+            status_code=status_code,
+            content={"ok": False, "detail": exc.message},
+        )
+    return handler
+
+
+@app.exception_handler(ValidationError)
+async def validation_exception_handler(request: Request, exc: ValidationError):
+    return await _create_onco_exception_handler(400)(request, exc)
+
+
+@app.exception_handler(AuthenticationError)
+async def auth_exception_handler(request: Request, exc: AuthenticationError):
+    return await _create_onco_exception_handler(401)(request, exc)
+
+
+@app.exception_handler(AuthorizationError)
+async def authz_exception_handler(request: Request, exc: AuthorizationError):
+    return await _create_onco_exception_handler(403)(request, exc)
+
+
+@app.exception_handler(NotFoundError)
+async def notfound_exception_handler(request: Request, exc: NotFoundError):
+    return await _create_onco_exception_handler(404)(request, exc)
+
+
+@app.exception_handler(ModelNotReadyError)
+async def model_not_ready_exception_handler(request: Request, exc: ModelNotReadyError):
+    return await _create_onco_exception_handler(503)(request, exc)
+
+
+@app.exception_handler(ConfigurationError)
+async def config_exception_handler(request: Request, exc: ConfigurationError):
+    return await _create_onco_exception_handler(500)(request, exc)
+
+
+@app.exception_handler(InferenceError)
+async def inference_exception_handler(request: Request, exc: InferenceError):
+    return await _create_onco_exception_handler(500)(request, exc)
+
+
+@app.exception_handler(RateLimitError)
+async def ratelimit_exception_handler(request: Request, exc: RateLimitError):
+    return await _create_onco_exception_handler(429)(request, exc)
+
+
+@app.exception_handler(PayloadTooLargeError)
+async def payload_too_large_exception_handler(request: Request, exc: PayloadTooLargeError):
+    return await _create_onco_exception_handler(413)(request, exc)
 
 
 @app.exception_handler(StarletteHTTPException)

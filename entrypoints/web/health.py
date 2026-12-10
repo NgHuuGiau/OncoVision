@@ -55,22 +55,17 @@ def register_health_routes(app):
         medical = get_medical_system_status()
         db_stats = get_db().get_db_stats()
 
+        # In demo mode, report actual model readiness but mark demo_mode=True
+        # Do NOT force model_ready=True as it misleads health checks
+        model_ready = medical.model_ready
+        model_message = medical.model_message
         if demo_mode:
-            model_ready = True
-            model_message = "Demo mode đang bật - chạy mô phỏng không cần model thực tế"
-            classification_ready = True
-            localization_ready = True
-            volume_ready = True
-            clinical_validation_ready = True
-            all_targets_ready = True
-        else:
-            model_ready = medical.model_ready
-            model_message = medical.model_message
-            classification_ready = medical.classification_ready
-            localization_ready = medical.localization_ready
-            volume_ready = medical.volume_ready
-            clinical_validation_ready = medical.clinical_validation_ready
-            all_targets_ready = medical.all_targets_ready
+            model_message = f"[DEMO] {model_message}"
+        classification_ready = medical.classification_ready
+        localization_ready = medical.localization_ready
+        volume_ready = medical.volume_ready
+        clinical_validation_ready = medical.clinical_validation_ready
+        all_targets_ready = medical.all_targets_ready
 
         payload = {
             "ok": True,
@@ -92,6 +87,7 @@ def register_health_routes(app):
 
         if demo_mode:
             payload["demo_warning"] = "⚠️ DEMO MODE: Hệ thống đang chạy mô phỏng. Kết quả không phản ánh thực tế và không dùng cho chẩn đoán y khoa."
+            payload["demo_ready"] = True  # Explicit flag for demo readiness
 
         _status_cache = (time.monotonic(), payload)
         return payload

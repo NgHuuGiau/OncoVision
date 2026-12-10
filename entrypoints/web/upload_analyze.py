@@ -11,6 +11,12 @@ from fastapi import Form, HTTPException, Request
 from starlette.datastructures import UploadFile
 
 from app.chat_ui.models import ChatMessage
+from entrypoints.web.exceptions import (
+    ConfigurationError,
+    InferenceError,
+    ModelNotReadyError,
+    ValidationError,
+)
 from entrypoints.web.shared import (
     ANALYSIS_SEMAPHORE,
     MAX_FORM_BYTES,
@@ -18,6 +24,7 @@ from entrypoints.web.shared import (
     OUTPUT_DIR,
     STAFF_REQUIRED,
     WEB_UPLOADS_DIR,
+    _can_read_case,
     _has_allowed_magic,
     _require_ready_capability,
     _safe_path,
@@ -28,7 +35,12 @@ from entrypoints.web.shared import (
     get_medical_service,
     logger,
 )
+from medical.cancer_model_registry import target_model_paths
 from medical.chat_service import MedicalChatResponse
+from medical.compliance import get_audit_trail
+from medical.exceptions import TargetNotAllowedError
+from medical.pipeline import build_default_medical_analyzer_config
+from medical.pipeline.gate import check_allowed
 
 
 def register_upload_analyze_routes(app):
@@ -70,8 +82,43 @@ def register_upload_analyze_routes(app):
                 mime_type=file.content_type or "application/octet-stream",
             )
 
-            from medical.dataset import infer_medical_upload_context
-            target_key, modality = infer_medical_upload_context(str(stored_path))
+            from medical.dataset import (
+                AVAILABLE_MODALITIES_BY_TARGET_KEY,
+                infer_medical_upload_context_with_source,
+            )
+            from medical.validator import _canonical_modality
+            target_key, modality, target_source, modality_source = infer_medical_upload_context_with_source(str(stored_path))
+            logger.info("Auto-detect result: target_key=%s, modality=%s, target_source=%s, modality_source=%s, available_mods=%s", target_key, modality, target_source, modality_source, AVAILABLE_MODALITIES_BY_TARGET_KEY.get(target_key or "", ()))
+            
+            available_mods = AVAILABLE_MODALITIES_BY_TARGET_KEY.get(target_key or "", ())
+            
+            # Canonicalize modality before checking
+            modality = _canonical_modality(modality) or modality
+            
+            # Check if detected modality is from trusted source (DICOM tag, filename hint, classifier)
+            modality_from_trusted = modality_source in ("filename_hint", "dicom", "classifier_guess")
+            
+            # If modality is from trusted source but not in available mods for this target -> REJECT
+            if modality_from_trusted and modality and modality not in available_mods:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Ảnh là {modality} {target_key or ''}, hệ thống hiện chỉ hỗ trợ {', '.join(available_mods)} cho nhóm này. Vui lòng chọn đúng nhóm/loại ảnh."
+                )
+            
+            # Fallback ONLY when modality is unknown (not from trusted source) and target has default
+            if not modality and available_mods:
+                modality = available_mods[0]
+                modality_source = "fallback"
+                logger.info("Modality fallback for %s: using %s (unknown modality)", target_key, modality)
+            
+            # If still no modality but target detected -> will be handled at analyze time
+            
+            # Check if this looks like a non-medical image (no target detected and generic modality)
+            if target_key is None and modality in ("CT", "MRI", "Siêu âm", "X-quang ngực", "PET/CT", "PET"):
+                modality = ""
+                modality_source = None
+                logger.warning("Possible non-medical image: target=None, generic modality=%s", modality)
+            
             logger.info("Da upload medical file (%d bytes), context: %s / %s", size_bytes, target_key, modality)
             return {
                 "ok": True,
@@ -81,6 +128,8 @@ def register_upload_analyze_routes(app):
                 "size_bytes": size_bytes,
                 "detected_target": target_key,
                 "detected_modality": modality,
+                "detected_target_source": target_source,
+                "detected_modality_source": modality_source,
             }
         finally:
             await form.close()
@@ -92,12 +141,24 @@ def register_upload_analyze_routes(app):
         patient_code: str = Form("WEB"),
         user_prompt: str = Form(""),
         conversation_id: int = Form(0),
-        target_key: str = Form("brain"),
+        target_key: str = Form(""),  # required - empty string if not provided
         modality: str = Form(""),
+        target_source: str = Form(""),
+        modality_source: str = Form(""),
         patient_age: str = Form(""),
         patient_sex: str = Form(""),
         clinical_note: str = Form(""),
     ):
+        actor = request.state.current_user
+        # CỔNG DUY NHẤT: Check allow-list TRƯỚC khi tạo analyzer
+        if not target_key or not target_key.strip():
+            raise HTTPException(status_code=400, detail="Chưa chọn nhóm ung thư.")
+        allowed = build_default_medical_analyzer_config().allowed_models
+        try:
+            check_allowed(allowed, target_key, modality)
+        except TargetNotAllowedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        
         target = _validate_target_input(target_key, modality)
         if not image_path or not image_path.strip():
             raise HTTPException(status_code=400, detail="Thieu file anh.")
@@ -105,6 +166,10 @@ def register_upload_analyze_routes(app):
         if stored is None:
             raise HTTPException(status_code=400, detail=f"Không tìm thấy file hợp lệ: {image_path}")
         _require_ready_capability(target)
+        # ACL: nếu ảnh đã thuộc một ca bệnh, chỉ cho phép người có quyền xem ca đó phân tích (R-M1).
+        case_record = get_case_db().get_case_by_image_path(str(stored))
+        if case_record is not None and not _can_read_case(case_record, actor):
+            raise HTTPException(status_code=403, detail="Bạn không được phân tích ảnh của ca bệnh này.")
         pc = patient_code or f"WEB-{uuid.uuid4().hex[:8].upper()}"
         if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
             raise HTTPException(status_code=429, detail="Hệ thống đang phân tích một ca khác. Vui lòng thử lại sau.")
@@ -116,27 +181,59 @@ def register_upload_analyze_routes(app):
                 user_prompt=user_prompt,
                 target_key=target.key,
                 modality=modality or None,
+                target_source=target_source or None,
+                modality_source=modality_source or None,
                 patient_age=patient_age or None,
                 patient_sex=patient_sex or None,
                 clinical_note=clinical_note or None,
             )
         except ValueError as exc:
             detail = str(exc)
-            if detail.startswith("Cấu hình medical không hợp lệ"):
-                logger.exception("Cấu hình medical sai.")
-                raise HTTPException(status_code=500, detail="Cấu hình hệ thống chưa đúng. Vui lòng kiểm tra nhật ký hệ thống.")
+            if detail.startswith("Cau hinh medical khong hop le"):
+                logger.error("Medical config invalid: %s", detail)
+                raise ConfigurationError("Cấu hình hệ thống chưa đúng. Vui lòng kiểm tra nhật ký hệ thống.")
+            if "MISSING_3D_MODEL" in detail or "chua co model" in detail.lower():
+                raise ModelNotReadyError(detail)
             _, _, message = detail.partition(":")
-            raise HTTPException(status_code=400, detail=message.strip() or detail)
+            raise ValidationError(message.strip() or detail)
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
-        except Exception:
-            logger.exception("Phân tích ảnh thất bại.")
-            raise HTTPException(status_code=500, detail="Không thể phân tích ảnh. Vui lòng thử lại hoặc kiểm tra nhật ký hệ thống.")
+            raise ModelNotReadyError(str(exc))
+        except TargetNotAllowedError as exc:
+            raise ValidationError(str(exc))
+        except RuntimeError as exc:
+            # Handle blocked models from fail-closed loader
+            error_msg = str(exc)
+            if "Model load blocked" in error_msg or "Key mismatch after remap" in error_msg or ("Target" in error_msg and "not in allow-list" in error_msg):
+                logger.warning("Model blocked: %s", error_msg)
+                raise ModelNotReadyError(f"Model không sẵn sàng: {error_msg}")
+            logger.error("Phân tích ảnh thất bại (RuntimeError): %s", error_msg)
+            raise InferenceError("Không thể phân tích ảnh. Vui lòng thử lại hoặc kiểm tra nhật ký hệ thống.", cause=exc)
+        except Exception as exc:
+            logger.error("Phân tích ảnh thất bại: %s", exc)
+            raise InferenceError("Không thể phân tích ảnh. Vui lòng thử lại hoặc kiểm tra nhật ký hệ thống.", cause=exc)
         finally:
             ANALYSIS_SEMAPHORE.release()
         metadata = json.loads(response.metadata_json) if response.metadata_json else {}
         case_id = metadata.get("medical_case_id")
-        actor = request.state.current_user
+        # Ghi audit trail cho inference (R-H7)
+        try:
+            audit = get_audit_trail()
+            model_paths = target_model_paths(target.key, modality=modality or None)
+            audit.log_inference(
+                user=actor.username,
+                target_key=target.key,
+                model_path=str(model_paths.get("classifier", "")),
+                classification=metadata.get("suspected_cancer"),
+                confidence=metadata.get("confidence"),
+                detections_count=(
+                    len(metadata.get("detections", []))
+                    if isinstance(metadata.get("detections"), list)
+                    else None
+                ),
+                image_path=str(stored),
+            )
+        except Exception as exc:
+            logger.error("Không ghi được audit trail inference: %s", exc)
         if actor.role == "clinician" and isinstance(case_id, int):
             if not get_case_db().assign_case(case_id, actor.username):
                 logger.error("Không thể gán ca #%s cho nhân viên %s.", case_id, actor.username)

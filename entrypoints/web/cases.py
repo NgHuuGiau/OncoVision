@@ -18,8 +18,10 @@ from entrypoints.web.shared import (
     export_case_pdf,
     get_auth_db,
     get_case_db,
+    logger,
     require_role,
 )
+from medical.compliance import get_audit_trail
 
 
 def register_cases_routes(app):
@@ -171,7 +173,7 @@ def register_cases_routes(app):
         }
 
     @app.get("/api/public/cases/{public_code}/pdf", dependencies=[Depends(require_role("viewer"))])
-    def download_public_case_pdf(public_code: str):
+    def download_public_case_pdf(public_code: str, request: Request):
         record = get_case_db().get_case_by_public_code(public_code)
         if record is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy kết quả đã duyệt.")
@@ -195,6 +197,12 @@ def register_cases_routes(app):
             })
         except ImportError as exc:
             raise HTTPException(status_code=501, detail=str(exc))
+        # Audit trail: xuất PDF (R-H7)
+        try:
+            audit = get_audit_trail()
+            audit.log_export(user=request.state.current_user.username, case_id=getattr(record, "case_id", None), format="pdf")
+        except Exception:
+            logger.exception("Không ghi được audit trail export.")
         return FileResponse(pdf_path, filename=f"ket-qua-{public_code.upper()}.pdf", media_type="application/pdf")
 
     @app.get("/api/cases/{case_id}/image")
@@ -224,4 +232,10 @@ def register_cases_routes(app):
             pdf_path = export_case_pdf(OUTPUT_DIR / "medical" / "reports", build_case_export_payload(record))
         except ImportError as exc:
             raise HTTPException(status_code=501, detail=str(exc))
+        # Audit trail: xuất PDF (R-H7)
+        try:
+            audit = get_audit_trail()
+            audit.log_export(user=request.state.current_user.username, case_id=record.case_id, format="pdf")
+        except Exception:
+            logger.exception("Không ghi được audit trail export.")
         return FileResponse(pdf_path, filename=pdf_path.name, media_type="application/pdf")

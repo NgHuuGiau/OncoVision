@@ -23,7 +23,7 @@ from entrypoints.web.shared import (
 def register_utils_routes(app):
     """Register utility routes: crop, output files, static mount."""
 
-    @app.get("/api/crop")
+    @app.get("/api/crop", dependencies=[ADMIN_REQUIRED])
     async def crop_image(image_path: str, bbox: str):
         try:
             coords = [int(c.strip()) for c in bbox.split(",")]
@@ -42,7 +42,7 @@ def register_utils_routes(app):
                 resolved = image_file.resolve()
                 if not resolved.is_relative_to(OUTPUT_DIR.resolve()):
                     raise HTTPException(status_code=403, detail="Đường dẫn ảnh không hợp lệ")
-                stored = resolved
+                stored: Path | None = resolved
             except (ValueError, OSError):
                 raise HTTPException(status_code=404, detail="Không tìm thấy ảnh")
         else:

@@ -150,6 +150,14 @@ async def require_authenticated(request: Request) -> WebUser | None:
             raise HTTPException(status_code=401, detail="Vui lòng đăng nhập.", headers={"X-Login-Required": "true"})
         raise HTTPException(status_code=303, headers={"Location": "/login"})
 
+    # Thu hồi phiên nếu mật khẩu đã được thay đổi (session_version không khớp)
+    session_version = request.session.get("session_version")
+    if not isinstance(session_version, int) or session_version != user.session_version:
+        request.session.clear()
+        if request.url.path.startswith("/api/"):
+            raise HTTPException(status_code=401, detail="Phiên đã hết hạn, vui lòng đăng nhập lại.", headers={"X-Login-Required": "true"})
+        raise HTTPException(status_code=303, headers={"Location": "/login"})
+
     # Ép đổi tên đăng nhập/mật khẩu nếu là lần đầu (admin/admin)
     if user.must_change_credentials and request.url.path != "/change-credentials":
         raise HTTPException(status_code=303, headers={"Location": "/change-credentials"})
@@ -204,8 +212,17 @@ STAFF_REQUIRED = Depends(require_role("admin", "clinician"))
 # ---------------------------------------------------------------------------
 
 def _safe_path(base: Path, path: str) -> Path | None:
-    resolved = (base / path).resolve()
-    if not resolved.is_relative_to(base.resolve()):
+    """Safely resolve a path within a base directory, preventing path traversal.
+    
+    Uses os.path.realpath to resolve symlinks before checking containment,
+    preventing symlink-based escape attacks.
+    """
+    base_real = Path(os.path.realpath(base))
+    try:
+        resolved = Path(os.path.realpath(base / path))
+    except (OSError, ValueError):
+        return None
+    if not resolved.is_relative_to(base_real):
         return None
     return resolved if resolved.exists() else None
 
