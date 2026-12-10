@@ -5,6 +5,7 @@ import getpass
 import hashlib
 import hmac
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -48,6 +49,7 @@ class WebUser:
     is_active: bool
     created_at: str
     must_change_credentials: bool = False
+    session_version: int = 0
 
 
 def hash_password(password: str) -> str:
@@ -103,6 +105,9 @@ class WebAuthDatabase:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        # Giới hạn quyền truy cập file DB chỉ chủ sở hữu (0o600) để bảo vệ thông tin đăng nhập/PHI.
+        if self.db_path.exists():
+            os.chmod(self.db_path, 0o600)
 
     @contextmanager
     def _connect(self):
@@ -154,6 +159,8 @@ class WebAuthDatabase:
                 conn.execute("ALTER TABLE web_users ADD COLUMN recovery_code_expires_at REAL")
             if "must_change_credentials" not in columns:
                 conn.execute("ALTER TABLE web_users ADD COLUMN must_change_credentials INTEGER NOT NULL DEFAULT 0 CHECK (must_change_credentials IN (0, 1))")
+            if "session_version" not in columns:
+                conn.execute("ALTER TABLE web_users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
             # Old admin-issued codes had no expiry and are invalidated by the email-based flow.
                 conn.execute("UPDATE web_users SET recovery_code_hash = NULL")
             conn.execute(
@@ -163,12 +170,12 @@ class WebAuthDatabase:
 
     @staticmethod
     def _user(row) -> WebUser | None:
-        return WebUser(int(row[0]), row[1], row[2], row[3], bool(row[4]), row[5], bool(row[6])) if row else None
+        return WebUser(int(row[0]), row[1], row[2], row[3], bool(row[4]), row[5], bool(row[6]), int(row[7])) if row else None
 
     def get_user(self, user_id: int) -> WebUser | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, username, email, role, is_active, created_at, must_change_credentials FROM web_users WHERE id = ?",
+                "SELECT id, username, email, role, is_active, created_at, must_change_credentials, session_version FROM web_users WHERE id = ?",
                 (user_id,),
             ).fetchone()
         return self._user(row)
@@ -176,7 +183,7 @@ class WebAuthDatabase:
     def list_users(self) -> list[WebUser]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, username, email, role, is_active, created_at, must_change_credentials "
+                "SELECT id, username, email, role, is_active, created_at, must_change_credentials, session_version "
                 "FROM web_users ORDER BY username COLLATE NOCASE"
             ).fetchall()
         return [user for row in rows if (user := self._user(row)) is not None]
@@ -237,14 +244,14 @@ class WebAuthDatabase:
             if count > 0:
                 return None
 
-        # Kiểm tra an toàn: chỉ tạo default admin trong development hoặc khi force
+        # Kiểm tra an toàn: chỉ tạo default admin khi được yêu cầu rõ ràng (force / env)
+        # KHÔNG tự tạo mặc định trong development — tránh ai cũng biết mật khẩu adminadminad.
         allow_default = os.environ.get("ONCOVISION_ALLOW_DEFAULT_ADMIN", "").lower() == "1"
         is_dev = os.environ.get("ONCOVISION_ENV", "").lower() not in {"prod", "production"}
 
-        if not force and not allow_default and not is_dev:
+        if not force and not allow_default:
             logger.warning(
-                "Không tạo default admin trong production. "
-                "Hãy dùng 'python -m app.web_auth init-admin' hoặc đặt ONCOVISION_ALLOW_DEFAULT_ADMIN=1."
+                "Chưa tạo default admin: cần ONCOVISION_ALLOW_DEFAULT_ADMIN=1 hoặc force=True."
             )
             return None
 
@@ -274,7 +281,7 @@ class WebAuthDatabase:
         try:
             with self._connect() as conn:
                 conn.execute(
-                    "UPDATE web_users SET username = ?, password_hash = ?, must_change_credentials = 0 WHERE id = ?",
+                    "UPDATE web_users SET username = ?, password_hash = ?, must_change_credentials = 0, session_version = session_version + 1 WHERE id = ?",
                     (new_username, new_password_hash, user_id),
                 )
                 return True
@@ -368,7 +375,8 @@ class WebAuthDatabase:
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute(
                 "UPDATE web_users SET password_hash = ?, recovery_code_hash = NULL, "
-                "recovery_code_expires_at = NULL WHERE id = ? AND is_active = 1 "
+                "recovery_code_expires_at = NULL, session_version = session_version + 1 "
+                "WHERE id = ? AND is_active = 1 "
                 "AND recovery_code_hash = ? AND recovery_code_expires_at >= ?",
                 (new_password_hash, row[0], row[2], now),
             )
@@ -407,14 +415,14 @@ class WebAuthDatabase:
     def authenticate(self, username: str, password: str) -> WebUser | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, username, password_hash, email, role, is_active, created_at, must_change_credentials "
+                "SELECT id, username, password_hash, email, role, is_active, created_at, must_change_credentials, session_version "
                 "FROM web_users WHERE username = ? COLLATE NOCASE",
                 (username.strip(),),
             ).fetchone()
         password_ok = verify_password(password, row[2] if row else _DUMMY_PASSWORD_HASH)
         if row is None or not bool(row[5]) or not password_ok:
             return None
-        return WebUser(int(row[0]), row[1], row[3], row[4], True, row[6], bool(row[7]))
+        return WebUser(int(row[0]), row[1], row[3], row[4], True, row[6], bool(row[7]), int(row[8]))
 
     def login_locked(self, username: str, remote_addr: str, now: float | None = None) -> bool:
         now = time.time() if now is None else now
