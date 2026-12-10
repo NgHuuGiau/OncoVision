@@ -45,6 +45,9 @@ class MedicalCaseDatabase:
         self.db_path = Path(db_path) if db_path is not None else ONCO_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        # Giới hạn quyền truy cập file DB chỉ chủ sở hữu (0o600) để bảo vệ PHI.
+        if self.db_path.exists():
+            os.chmod(self.db_path, 0o600)
 
     def _create_connection(self) -> sqlite3.Connection:
         return create_sqlite_connection(
@@ -203,6 +206,21 @@ class MedicalCaseDatabase:
             ).fetchone()
         return self._row_to_record(row) if row else None
 
+    def get_case_by_image_path(self, image_path: str) -> MedicalCaseRecord | None:
+        """Tìm ca bệnh theo đường dẫn ảnh đã lưu (dùng để kiểm tra ACL ở /api/analyze)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, patient_code, image_path, processed_image_path, report_json_path, report_md_path,
+                       suspected_malignant, risk_level, recommendation, metadata_json, created_at,
+                       assigned_to, review_status, reviewed_by, reviewed_at, public_code, patient_username
+                FROM medical_cases
+                WHERE image_path = ?
+                """,
+                (str(image_path),),
+            ).fetchone()
+        return self._row_to_record(row) if row else None
+
     def assign_case(self, case_id: int, username: str) -> bool:
         with self._connect() as conn:
             cursor = conn.execute(
@@ -230,8 +248,18 @@ class MedicalCaseDatabase:
         suspected_malignant: bool,
         recommendation: str,
     ) -> bool:
-        """Nhân viên rà soát xong gửi chờ admin duyệt (chưa publish)."""
+        """Nhân viên rà soát xong gửi chờ admin duyệt (chưa publish).
+
+        Không cho phép ghi đè ca đã được admin duyệt (review_status='approved').
+        """
         with self._connect() as conn:
+            current = conn.execute(
+                "SELECT review_status FROM medical_cases WHERE id = ?", (case_id,)
+            ).fetchone()
+            if current is None:
+                return False
+            if current[0] == "approved":
+                return False  # Không cho clinician un-publish ca đã duyệt
             cursor = conn.execute(
                 "UPDATE medical_cases SET risk_level = ?, suspected_malignant = ?, recommendation = ?, "
                 "review_status = 'submitted', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP, public_code = NULL "
