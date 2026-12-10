@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import pickle
 import re
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +17,6 @@ from medical.model_cache import cache_error, get_cached_error
 from medical.network_policy import resolve_pretrained
 
 logger = logging.getLogger(__name__)
-
-# Cache for failed model loads
-_failed_model_cache: dict[str, tuple[str, float]] = {}
-_cache_lock = threading.RLock()
-CACHE_TTL = 300  # 5 minutes
 
 
 def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:  # type: ignore[attr-defined,union-attr,index,assignment,no-redef,operator]
