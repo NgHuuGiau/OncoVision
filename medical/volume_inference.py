@@ -440,11 +440,13 @@ def _load_regular_checkpoint(path: str, device: torch.device) -> torch.nn.Module
             model.fc = torch.nn.Linear(2048, 2)
             model.load_state_dict(checkpoint["state_dict"])
         else:
-            # Assume it's a raw state_dict. Phát hiện U-Net 3D (convInit/down_layers/up_samples/conv_final).
+            # Assume it's a raw state_dict. Phát hiện U-Net 3D (convInit/down_layers/up_samples/conv_final)
+            # hoặc bất kỳ tensor Conv3d (ndim=5) nào — ResNet50 2D không thể có conv 3D.
             # Không tạo wrapper giả trả về zeros — điều đó sẽ dẫn đến "dự đoán" 0.5/0.5 sai sự thật.
             # Nếu kiến trúc U-Net chưa được hỗ trợ, ném lỗi rõ ràng thay vì giả định runtime sẵn sàng.
             keys = list(checkpoint.keys())
-            if any(k.startswith(("convInit", "down_layers", "up_samples", "conv_final")) for k in keys):
+            has_3d_tensor = any(getattr(value, "ndim", 0) == 5 for value in checkpoint.values())
+            if has_3d_tensor or any(k.startswith(("convInit", "down_layers", "up_samples", "conv_final")) for k in keys):
                 raise ValueError(
                     "Checkpoint U-Net 3D phát hiện nhưng kiến trúc chưa được hỗ trợ để nạp làm model thể tích. "
                     "Vui lòng cung cấp model TorchScript (.pt2) hoặc checkpoint kèm manifest volume.json hợp lệ."

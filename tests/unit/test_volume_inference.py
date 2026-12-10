@@ -61,6 +61,16 @@ class VolumeInferenceTests(unittest.TestCase):
         self.assertIsInstance(model, torch.nn.Module)
         self.assertEqual(caught, [])
 
+    def test_rejects_raw_3d_unet_state_dict(self) -> None:
+        """State dict có Conv3d (ndim=5) phải báo lỗi U-Net 3D rõ ràng, không thử ResNet50."""
+        from medical.volume_inference import load_volume_model
+
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "unet3d.pt"
+            torch.save({"model.0.conv.weight": torch.zeros(4, 1, 3, 3, 3)}, path)
+            with self.assertRaisesRegex(ValueError, "U-Net 3D"):
+                load_volume_model(path, "cpu")
+
     def test_manifest_rejects_unbounded_shape(self) -> None:
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "model.json"
