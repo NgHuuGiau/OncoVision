@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import pickle
 import re
 import warnings
 from dataclasses import dataclass
@@ -235,19 +236,30 @@ def load_medical_volume(
         except ImportError as exc:  # pragma: no cover
             raise RuntimeError("Cần nibabel để đọc NIfTI 3D.") from exc
         image = nib.load(str(path))
-        if len(image.shape) != 3:
-            raise ValueError("Mỗi file NIfTI phải là một volume 3D; hãy tách dữ liệu 4D thành từng modality.")
-        shape = tuple(int(value) for value in image.shape[:3])
-        if len(shape) != 3 or int(np.prod(shape)) > max_voxels:
-            raise ValueError("Volume NIfTI không phải 3D hoặc vượt giới hạn voxel cho phép.")
-        array_xyz = np.asarray(image.dataobj, dtype=np.float32)
-        spacing = cast(tuple[float, float, float], tuple(float(value) for value in image.header.get_zooms()[:3]))
-        return VolumeData(
-            array=np.transpose(array_xyz, (2, 1, 0)),
-            spacing_xyz=spacing,
-            affine=np.asarray(image.affine, dtype=np.float64),
-            coordinate_system="RAS+",
-        )
+    # nibabel FileBasedImage doesn't have full type stubs; use getattr for safety
+    shape_attr = getattr(image, "shape", None)
+    if shape_attr is None or len(shape_attr) != 3:
+        raise ValueError("Mỗi file NIfTI phải là một volume 3D; hãy tách dữ liệu 4D thành từng modality.")
+    shape = tuple(int(value) for value in shape_attr[:3])
+    if len(shape) != 3 or int(np.prod(shape)) > max_voxels:
+        raise ValueError("Volume NIfTI không phải 3D hoặc vượt giới hạn voxel cho phép.")
+    dataobj = getattr(image, "dataobj", None)
+    if dataobj is None:
+        raise ValueError("NIfTI file thiếu dataobj.")
+    array_xyz = np.asarray(dataobj, dtype=np.float32)
+    header = getattr(image, "header", None)
+    if header is None or not hasattr(header, "get_zooms"):
+        raise ValueError("NIfTI file thiếu header hoặc get_zooms.")
+    spacing = cast(tuple[float, float, float], tuple(float(value) for value in header.get_zooms()[:3]))
+    affine_attr = getattr(image, "affine", None)
+    if affine_attr is None:
+        raise ValueError("NIfTI file thiếu affine.")
+    return VolumeData(
+        array=np.transpose(array_xyz, (2, 1, 0)),
+        spacing_xyz=spacing,
+        affine=np.asarray(affine_attr, dtype=np.float64),
+        coordinate_system="RAS+",
+    )
 
     if lower_name.endswith((".mha", ".mhd")):
         try:
@@ -382,8 +394,35 @@ def load_volume_model(path: str | Path, device: str | torch.device = "cpu") -> t
 
 
 def _load_regular_checkpoint(path: str, device: torch.device) -> torch.nn.Module:
-    """Load regular PyTorch checkpoint với nhiều format hỗ trợ."""
-    checkpoint = torch.load(path, map_location=device, weights_only=False)
+    """Load regular PyTorch checkpoint với nhiều format hỗ trợ.
+    
+    Uses weights_only=True for security (prevents arbitrary code execution via pickle).
+    Falls back to weights_only=False only for trusted local checkpoints with known structure.
+    """
+    # Try safe loading first (weights_only=True) - PyTorch 2.0+
+    try:
+        checkpoint = torch.load(path, map_location=device, weights_only=True)
+    except (pickle.UnpicklingError, RuntimeError, TypeError) as e:
+        # If weights_only=True fails, it may be a legacy pickle or contain non-tensor objects.
+        # Only fall back for explicitly trusted local files (not downloaded).
+        # Check if file is in our trusted models directory.
+        trusted_dirs = [
+            Path("models/pretrained").resolve(),
+            Path("cancers").resolve(),
+        ]
+        source_path = Path(path).resolve()
+        is_trusted = any(source_path.is_relative_to(d) for d in trusted_dirs if d.exists())
+        
+        if not is_trusted:
+            raise RuntimeError(
+                f"Checkpoint {path} contains unsafe pickle data and is not from a trusted directory. "
+                f"Only TorchScript (.pt2) or weights_only=True compatible checkpoints are allowed from untrusted sources."
+            ) from e
+        
+        # Trusted local file - log warning and load with weights_only=False
+        logger.warning("Loading trusted checkpoint with weights_only=False: %s (reason: %s)", path, e)
+        checkpoint = torch.load(path, map_location=device, weights_only=False)
+    
     if isinstance(checkpoint, dict):
         if "model_state_dict" in checkpoint:
             # Wrapped model format
@@ -401,8 +440,17 @@ def _load_regular_checkpoint(path: str, device: torch.device) -> torch.nn.Module
             model.fc = torch.nn.Linear(2048, 2)
             model.load_state_dict(checkpoint["state_dict"])
         else:
-            # Assume it's a raw state_dict
+            # Assume it's a raw state_dict. Phát hiện U-Net 3D (convInit/down_layers/up_samples/conv_final).
+            # Không tạo wrapper giả trả về zeros — điều đó sẽ dẫn đến "dự đoán" 0.5/0.5 sai sự thật.
+            # Nếu kiến trúc U-Net chưa được hỗ trợ, ném lỗi rõ ràng thay vì giả định runtime sẵn sàng.
+            keys = list(checkpoint.keys())
+            if any(k.startswith(("convInit", "down_layers", "up_samples", "conv_final")) for k in keys):
+                raise ValueError(
+                    "Checkpoint U-Net 3D phát hiện nhưng kiến trúc chưa được hỗ trợ để nạp làm model thể tích. "
+                    "Vui lòng cung cấp model TorchScript (.pt2) hoặc checkpoint kèm manifest volume.json hợp lệ."
+                )
             from torchvision import models
+
             model = models.resnet50(weights=None)
             model.fc = torch.nn.Linear(2048, 2)
             model.load_state_dict(checkpoint)
@@ -458,11 +506,11 @@ class TorchVolumeRuntime:
 
         predictions: list[dict[str, Any]] = []
         if logits is not None:
-            probabilities = torch.softmax(logits.reshape(1, -1), dim=1)[0].detach().cpu().numpy()
-            if probabilities.size != len(self.manifest.class_labels):
+            probs = torch.softmax(logits.reshape(1, -1), dim=1)[0].detach().cpu().numpy()
+            if probs.size != len(self.manifest.class_labels):
                 raise ValueError("Số đầu ra classification không khớp class_labels trong manifest 3D.")
-            for index in np.argsort(-probabilities):
-                predictions.append({"label": self.manifest.class_labels[index], "confidence": float(probabilities[index])})
+            for index in np.argsort(-probs):
+                predictions.append({"label": self.manifest.class_labels[index], "confidence": float(probs[index])})
 
         mask: np.ndarray | None = None
         probability_channels: np.ndarray | None = None
@@ -470,14 +518,14 @@ class TorchVolumeRuntime:
             if mask_logits.ndim != 5:
                 raise ValueError("Đầu ra segmentation 3D phải có shape [N,C,D,H,W].")
             if self.manifest.segmentation_activation == "sigmoid":
-                probabilities = torch.sigmoid(mask_logits)
+                mask_probs = torch.sigmoid(mask_logits)
             else:
                 if mask_logits.shape[1] < 2:
                     raise ValueError("Segmentation softmax phải có background và ít nhất một lớp tổn thương.")
-                probabilities = torch.softmax(mask_logits, dim=1)[:, 1:]
+                mask_probs = torch.softmax(mask_logits, dim=1)[:, 1:]
             spatial_shape = volume.array.shape[-3:]
-            probabilities = F.interpolate(probabilities, size=spatial_shape, mode="trilinear", align_corners=False)
-            probability_channels = probabilities[0].detach().cpu().numpy()
+            mask_probs = F.interpolate(mask_probs, size=spatial_shape, mode="trilinear", align_corners=False)
+            probability_channels = mask_probs[0].detach().cpu().numpy()
             mask = np.any(probability_channels >= self.manifest.mask_threshold, axis=0)
 
         findings: list[VolumeFinding] = []

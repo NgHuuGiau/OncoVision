@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import pickle
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,70 +13,78 @@ from torch import nn
 from torchvision import transforms
 from torchvision.transforms import InterpolationMode
 
+from medical.model_cache import cache_error, get_cached_error
 from medical.network_policy import resolve_pretrained
 
 logger = logging.getLogger(__name__)
 
+# Cache for failed model loads
+_failed_model_cache: dict[str, tuple[str, float]] = {}
+_cache_lock = threading.RLock()
+CACHE_TTL = 300  # 5 minutes
 
-def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:
+
+def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:  # type: ignore[attr-defined,union-attr,index,assignment,no-redef,operator]
     if name.startswith("timm:"):
         import timm
         timm_name = name.split("timm:", 1)[1]
-        model = timm.create_model(timm_name, pretrained=pretrained, num_classes=0)
+        model: nn.Module = timm.create_model(timm_name, pretrained=pretrained, num_classes=0)
         feature_size = model.num_features
-        model.reset_classifier(0)
+        model.reset_classifier(0)  # type: ignore[operator]
     elif name == "resnet18":
         from torchvision.models import ResNet18_Weights, resnet18
 
-        model = resnet18(weights=ResNet18_Weights.DEFAULT if pretrained else None)
-        feature_size = model.fc.in_features
-        model.fc = nn.Identity()
+        model = resnet18(weights=ResNet18_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.fc.in_features  # type: ignore[union-attr]
+        model.fc = nn.Identity()  # type: ignore[union-attr]
     elif name == "resnet50":
         from torchvision.models import ResNet50_Weights, resnet50
 
-        model = resnet50(weights=ResNet50_Weights.DEFAULT if pretrained else None)
-        feature_size = model.fc.in_features
-        model.fc = nn.Identity()
+        model = resnet50(weights=ResNet50_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.fc.in_features  # type: ignore[union-attr]
+        model.fc = nn.Identity()  # type: ignore[union-attr]
     elif name == "resnet34":
         from torchvision.models import ResNet34_Weights, resnet34
 
-        model = resnet34(weights=ResNet34_Weights.DEFAULT if pretrained else None)
-        feature_size = model.fc.in_features
-        model.fc = nn.Identity()
+        model = resnet34(weights=ResNet34_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.fc.in_features  # type: ignore[union-attr]
+        model.fc = nn.Identity()  # type: ignore[union-attr]
     elif name == "convnext_tiny":
         from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
 
-        model = convnext_tiny(weights=ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None)
-        feature_size = model.classifier[2].in_features
-        model.classifier = nn.Identity()
+        model = convnext_tiny(weights=ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.classifier[2].in_features  # type: ignore[index,union-attr]
+        model.classifier = nn.Identity()  # type: ignore[union-attr]
     elif name == "efficientnet_b0":
         from torchvision.models import EfficientNet_B0_Weights, efficientnet_b0
 
-        model = efficientnet_b0(weights=EfficientNet_B0_Weights.DEFAULT if pretrained else None)
-        feature_size = model.classifier[1].in_features
-        model.classifier = nn.Identity()
+        model = efficientnet_b0(weights=EfficientNet_B0_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.classifier[1].in_features  # type: ignore[index,union-attr]
+        model.classifier = nn.Identity()  # type: ignore[union-attr]
     elif name == "densenet121":
         from torchvision.models import DenseNet121_Weights, densenet121
 
-        model = densenet121(weights=DenseNet121_Weights.DEFAULT if pretrained else None)
-        feature_size = model.classifier.in_features
-        model.classifier = nn.Identity()
+        model = densenet121(weights=DenseNet121_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.classifier.in_features  # type: ignore[union-attr]
+        model.classifier = nn.Identity()  # type: ignore[union-attr]
     elif name.startswith("vit"):
         import timm
         # Support vit_base_patch16_224, vit_large_patch16_224, etc.
         timm_name = name if name.startswith("timm:") else f"timm:{name}"
-        model = timm.create_model(timm_name.replace("timm:", ""), pretrained=pretrained, num_classes=0)
-        feature_size = model.num_features
-        model.reset_classifier(0)
+        vit_model: nn.Module = timm.create_model(timm_name.replace("timm:", ""), pretrained=pretrained, num_classes=0)
+        feature_size = vit_model.num_features
+        vit_model.reset_classifier(0)  # type: ignore[operator]
+        model = vit_model
     elif name.startswith("swin"):
         import timm
         timm_name = name if name.startswith("timm:") else f"timm:{name}"
-        model = timm.create_model(timm_name.replace("timm:", ""), pretrained=pretrained, num_classes=0)
-        feature_size = model.num_features
-        model.reset_classifier(0)
+        swin_model: nn.Module = timm.create_model(timm_name.replace("timm:", ""), pretrained=pretrained, num_classes=0)
+        feature_size = swin_model.num_features
+        swin_model.reset_classifier(0)  # type: ignore[operator]
+        model = swin_model
     else:
         raise ValueError(f"Unsupported backbone: {name}")
-    return model, feature_size
+    return model, feature_size  # type: ignore[return-value]
 
 
 class MedicalCNNClassifier(nn.Module):
@@ -95,6 +105,7 @@ class MedicalCNNClassifier(nn.Module):
             backbone,
             resolve_pretrained(pretrained, context=f"cnn:{backbone}"),
         )
+        self.classifier: nn.Module
         if head == "linear":
             # Head ngoài (checkpoint bên thứ ba) chỉ có 1 lớp Linear trên đặc trưng backbone.
             self.classifier = nn.Linear(feature_size, num_classes)
@@ -166,6 +177,8 @@ class MedicalCNNClassifierWrapper:
         self.class_labels = class_labels
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.temperature = float(temperature)
+        if self.temperature <= 0:
+            raise ValueError(f"Temperature phải lớn hơn 0, nhận được {self.temperature}")
         self.image_size = int(image_size)
         self.interpolation = interpolation
         self.model.to(self.device).eval()
@@ -243,6 +256,8 @@ class MedicalCNNClassifierWrapper:
         return np.mean(predictions, axis=0)
 
     def _apply_temperature(self, probs: np.ndarray) -> np.ndarray:
+        if self.temperature <= 0:
+            raise ValueError(f"Temperature phải lớn hơn 0, nhận được {self.temperature}")
         if self.temperature == 1.0:
             return probs
         logits = np.log(np.clip(probs, 1e-8, 1.0)) / self.temperature
@@ -252,7 +267,34 @@ class MedicalCNNClassifierWrapper:
     @classmethod
     def load(cls, path: str | Path, device: str | None = None) -> MedicalCNNClassifierWrapper:
         logger.info("Dang nap model suy luan tu %s", path)
-        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        
+        # Check cache for previous failures to avoid repeated attempts
+        cached_error = get_cached_error(str(path))
+        if cached_error:
+            raise RuntimeError(f"Model load blocked (cached): {cached_error}")
+
+        # Security: use weights_only=True to prevent arbitrary code execution via pickle
+        # Fall back to weights_only=False only for trusted local checkpoints
+        try:
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        except (pickle.UnpicklingError, RuntimeError, TypeError) as e:
+            # Check if file is in our trusted models directory
+            trusted_dirs = [
+                Path("models/pretrained").resolve(),
+                Path("cancers").resolve(),
+            ]
+            source_path = Path(path).resolve()
+            is_trusted = any(source_path.is_relative_to(d) for d in trusted_dirs if d.exists())
+            
+            if not is_trusted:
+                raise RuntimeError(
+                    f"Checkpoint {path} contains unsafe pickle data and is not from a trusted directory. "
+                    f"Only TorchScript (.pt2) or weights_only=True compatible checkpoints are allowed from untrusted sources."
+                ) from e
+            
+            # Trusted local file - log warning and load with weights_only=False
+            logger.warning("Loading trusted checkpoint with weights_only=False: %s (reason: %s)", path, e)
+            checkpoint = torch.load(path, map_location="cpu", weights_only=False)
 
         # Handle different checkpoint formats
         if isinstance(checkpoint, dict):
@@ -355,25 +397,98 @@ class MedicalCNNClassifierWrapper:
         model_keys = set(model.state_dict().keys())
         state_dict = cls._remap_state_dict_for_model(state_dict, model_keys, head)
 
-        # Load state_dict with strict matching; log any missing/unexpected keys
-        try:
-            missing, unexpected = model.load_state_dict(state_dict, strict=False)
-        except RuntimeError as e:
-            # Size mismatch (e.g., different num_classes) — load backbone only
-            logger.warning("Model %s: loi size mismatch, load backbone chi: %s", path, str(e)[:200])
-            missing = []
-            unexpected = []
-            # Try loading backbone keys only
-            model_sd = model.state_dict()
-            for key, val in state_dict.items():
-                if key in model_sd and model_sd[key].shape == val.shape:
-                    model_sd[key] = val
-            logger.info("Model %s: da load partial weights (shape match only)", path)
+        # ===== FAIL-CLOSED MECHANISM: Check BEFORE attempting strict load =====
+        # Keys that are allowed to be missing/unexpected without blocking the model
+        HARMLESS_KEYS = {
+            "num_batches_tracked",
+            "running_mean",
+            "running_var",
+        }
+        
+        def is_harmless(key: str) -> bool:
+            return any(h in key for h in HARMLESS_KEYS)
 
-        if missing:
-            logger.warning("Model %s: %d keys khong tim thay trong checkpoint: %s", path, len(missing), missing[:5])
-        if unexpected:
-            logger.warning("Model %s: %d keys khong mong muon trong checkpoint: %s", path, len(unexpected), unexpected[:5])
+        # ===== ALLOW-LIST: Only certain targets are allowed to load =====
+        # Format: {target_key: allowed_modalities} - read from config
+        from medical.pipeline import build_default_medical_analyzer_config
+        _config = build_default_medical_analyzer_config()
+        ALLOWED_MODELS = _config.allowed_models
+        
+        # Ensure format consistency: convert tuple modality to list if needed
+        if isinstance(ALLOWED_MODELS, dict):
+            for k, v in ALLOWED_MODELS.items():
+                if isinstance(v, tuple):
+                    ALLOWED_MODELS[k] = list(v)
+        
+        # Determine target_key from checkpoint metadata or class_labels
+        target_key = None
+        if isinstance(checkpoint, dict):
+            # Try to get target from checkpoint metadata
+            target_key = checkpoint.get("target") or checkpoint.get("cancer_target")
+            # Fallback: infer from class_labels
+            if target_key is None and class_labels:
+                label_str = " ".join(class_labels).lower()
+                if "glioma" in label_str or "meningioma" in label_str or "pituitary" in label_str:
+                    target_key = "brain"
+                elif "normal" in label_str and "dysplastic" in label_str and "squamous_cell_carcinoma" in label_str:
+                    target_key = "cervical"
+                elif "normal" in label_str and "pdac" in label_str and "neuroendocrine" in label_str:
+                    target_key = "pancreas"
+                elif "benign" in label_str and "malignant" in label_str and "cyst" in label_str:
+                    target_key = "kidney"
+                elif "benign" in label_str and "malignant" in label_str:
+                    # Could be liver, thyroid - need more specific check
+                    pass
+        
+        # ===== FAIL-CLOSED CHECKS (before strict load) =====
+        load_allowed = True
+        block_reason = ""
+        
+        # 1. Check if target is in allow-list
+        if target_key and target_key not in ALLOWED_MODELS:
+            load_allowed = False
+            block_reason = f"Target '{target_key}' not in allow-list (allowed: {list(ALLOWED_MODELS.keys())})"
+
+        # 1b. Check if modality is allowed for this target
+        if load_allowed and target_key and target_key in ALLOWED_MODELS:
+            allowed_modalities = ALLOWED_MODELS[target_key]
+            checkpoint_modality = None
+            if isinstance(checkpoint, dict):
+                checkpoint_modality = checkpoint.get("modality") or checkpoint.get("cancer_modality")
+            if checkpoint_modality and str(checkpoint_modality).lower() not in [str(m).lower() for m in allowed_modalities]:
+                load_allowed = False
+                block_reason = f"Modality '{checkpoint_modality}' not allowed for target '{target_key}' (allowed: {allowed_modalities})"
+        
+        # 2. Check missing/unexpected keys by comparing keys (without loading)
+        if load_allowed:
+            model_keys = set(model.state_dict().keys())
+            state_dict_keys = set(state_dict.keys())
+            
+            missing_keys = model_keys - state_dict_keys
+            unexpected_keys = state_dict_keys - model_keys
+            
+            filtered_missing = [k for k in missing_keys if not is_harmless(k)]
+            filtered_unexpected = [k for k in unexpected_keys if not is_harmless(k)]
+            
+            if filtered_missing or filtered_unexpected:
+                load_allowed = False
+                block_reason = f"Key mismatch after remap: missing={len(filtered_missing)}, unexpected={len(filtered_unexpected)}"
+        
+        if not load_allowed:
+            logger.error("Model %s BLOCKED: %s", path, block_reason)
+            cache_error(str(path), block_reason)
+            raise RuntimeError(f"Model load blocked: {block_reason}")
+        
+        logger.info("Model %s PASSED fail-closed checks", path)
+
+        # ===== NOW attempt strict load (should succeed) =====
+        try:
+            missing, unexpected = model.load_state_dict(state_dict, strict=True)
+        except RuntimeError as e:
+            # Should not reach here if fail-closed worked, but fallback
+            logger.error("Model %s strict load failed despite checks: %s", path, e)
+            cache_error(str(path), f"Strict load failed: {e}")
+            raise
 
         # Verify that backbone weights were actually loaded
         model_keys = set(model.state_dict().keys())
@@ -484,6 +599,8 @@ class MedicalCNNClassifierWrapper:
         elif "conv_stem" in stripped_str and "blocks." in stripped_str or "conv_stem" in stripped_str or ("features.0.0.weight" in stripped_str and "features.0.1.weight" in stripped_str):
             backbone = "efficientnet_b0"
         elif "layer1" in stripped_str or "conv1" in stripped_str:
+            # Count backbone keys (stripped of prefix) to distinguish resnet variants
+            backbone_key_count = sum(1 for k in stripped_str.split() if k.startswith(("layer", "conv1", "bn1", "maxpool")))
             if not has_backbone_prefix:
                 if len(keys) <= 130:
                     backbone = "resnet18"
@@ -492,18 +609,34 @@ class MedicalCNNClassifierWrapper:
                 else:
                     backbone = "resnet50"
             else:
-                backbone = "resnet50"
+                # With backbone prefix, count stripped backbone keys
+                # ResNet18: ~50-70 backbone keys, ResNet34: ~100-140, ResNet50: ~160+
+                # But the checkpoint may include classifier head keys, so use higher threshold
+                if backbone_key_count <= 150:
+                    backbone = "resnet18"
+                elif backbone_key_count <= 200:
+                    backbone = "resnet34"
+                else:
+                    backbone = "resnet50"
         elif "features." in stripped_str:
             backbone = "efficientnet_b0"
         
         # Detect head type
         has_fc = "fc.weight" in stripped_str
         has_classifier_1 = "classifier.1.weight" in stripped_str
+        has_classifier_4 = "classifier.4.weight" in stripped_str
         has_classifier_weight = "classifier.weight" in stripped_str and "classifier.bias" in stripped_str
+        has_backbone_classifier_weight = "backbone.classifier.weight" in keys_str and "backbone.classifier.bias" in keys_str
         has_head_prefix = any(k.startswith("head.") for k in keys)
         
-        # Brain Swin raw: classifier.weight + classifier.bias at top level = linear head
-        if not has_backbone_prefix and "classifier.weight" in keys_str and "classifier.bias" in keys_str or has_head_prefix or has_fc or has_classifier_1 or has_classifier_weight:
+        # Distinguish head types:
+        # - Linear head: simple classifier.weight + classifier.bias (or fc.weight + fc.bias, or head. prefix)
+        #   Also: DenseNet with backbone prefix has backbone.classifier.weight + backbone.classifier.bias
+        # - MLP head: multi-layer with classifier.0, classifier.1, classifier.4 pattern
+        is_mlp_head = has_classifier_1 and has_classifier_4  # MLP has 3 layers: 0, 1, 4
+        is_simple_linear = (not has_backbone_prefix and has_classifier_weight) or has_fc or has_head_prefix or has_backbone_classifier_weight
+        
+        if is_simple_linear and not is_mlp_head:
             head = "linear"
         else:
             head = "mlp"
@@ -554,6 +687,8 @@ class MedicalCNNClassifierWrapper:
                 if head == "linear":
                     if k.startswith("fc."):
                         new_key = k.replace("fc.", "classifier.", 1)
+                    elif k == "fc.weight" or k == "fc.bias":
+                        new_key = k.replace("fc", "classifier", 1)
                     elif k.startswith("classifier."):
                         new_key = k
                     else:
@@ -594,6 +729,15 @@ class MedicalCNNClassifierWrapper:
                             remapped[new_key] = remapped.pop(key)
                             logger.debug("Remapped %s -> %s", key, new_key)
         
+        # DenseNet: backbone.classifier.* -> classifier.* (explicit handling for DenseNet classifier)
+        if any(k.startswith("backbone.classifier.") for k in state_dict):
+            for key in list(remapped.keys()):
+                if key.startswith("backbone.classifier."):
+                    new_key = key.replace("backbone.classifier.", "classifier.", 1)
+                    if new_key in model_keys and new_key not in remapped:
+                        remapped[new_key] = remapped.pop(key)
+                        logger.debug("Remapped DenseNet classifier: %s -> %s", key, new_key)
+
         # Liver/ct: backbone.swin.* -> backbone.* (custom swin wrapper)
         if any(k.startswith("backbone.swin.") for k in state_dict):
             for key in list(remapped.keys()):
@@ -684,7 +828,8 @@ def is_cnn_classifier_path(path: str | Path) -> bool:
     if not source.is_file() or source.suffix != ".pt":
         return False
     try:
-        checkpoint = torch.load(source, map_location="cpu", weights_only=False)
+        # Use weights_only=True for security - only check structure, don't execute pickle
+        checkpoint = torch.load(source, map_location="cpu", weights_only=True)
     except Exception:
         return False
     return isinstance(checkpoint, dict) and {"model_state_dict", "class_labels", "num_classes"}.issubset(checkpoint)

@@ -69,6 +69,10 @@ def load_medical_classifier(path: str | Path):
     cnn_model = _try_load_cnn_classifier(path)
     if cnn_model is not None:
         return cnn_model
+    # Chỉ fallback pickle nếu file không phải đường dẫn CNN classifier
+    # (tránh unpickle torch checkpoint khi load CNN thất bại).
+    if is_cnn_classifier_path(path):
+        raise RuntimeError(f"Không thể nạp CNN classifier từ {path}")
     with Path(path).open("rb") as file:
         model = pickle.load(file)
     if not isinstance(model, MedicalClassifierModel):
@@ -81,5 +85,5 @@ def _try_load_cnn_classifier(path: str | Path):
         if is_cnn_classifier_path(path):
             return load_cnn_classifier(path)
     except Exception:
-        pass
+        return None
     return None

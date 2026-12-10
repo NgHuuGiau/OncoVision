@@ -140,7 +140,9 @@ def probe_runtime_capability(path: str | Path, kind: str) -> tuple[bool, str]:
         try:
             from medical.cnn_classifier import load_cnn_classifier
 
-            load_cnn_classifier(source)
+            # Probe không được dùng cache toàn cục: tránh ghim model vào GPU memory
+            # khi chạy system_status trên mọi request /api/analyze.
+            load_cnn_classifier(source, use_cache=False)
         except Exception as exc:
             return False, f"không nạp được classifier ({_short(exc)})"
         result = (True, "")
@@ -180,11 +182,23 @@ def probe_runtime_capability(path: str | Path, kind: str) -> tuple[bool, str]:
                     result = (True, "")
     elif kind == "volume":
         try:
-            from medical.volume_inference import load_volume_model
+            from medical.volume_inference import VolumeModelManifest, load_volume_model
 
             load_volume_model(source)
+            # Also validate the manifest file (volume.json) exists and is valid
+            manifest_names = ("volume.json", "volume_model.json", f"{source.stem}_volume_model.json")
+            manifest_path = None
+            for name in manifest_names:
+                candidate = source.parent / name
+                if candidate.is_file():
+                    manifest_path = candidate
+                    break
+            if manifest_path is None:
+                result = (False, "không tìm thấy volume.json manifest")
+            else:
+                VolumeModelManifest.load(manifest_path)
         except Exception as exc:
-            result = (False, f"không nạp được model 3D ({type(exc).__name__}: {_short(exc)})")
+            result = (False, f"không nạp được model 3D hoặc manifest ({type(exc).__name__}: {_short(exc)})")
         else:
             result = (True, "")
     else:
