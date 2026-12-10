@@ -663,6 +663,33 @@ class MedicalPipelineTests(unittest.TestCase):
         self.assertFalse(findings[0].bbox_reliable)
         self.assertIsNotNone(analyzer._detector_backend)
 
+    def test_detect_findings_falls_back_to_classifier_when_detector_empty(self) -> None:
+        """Detector không thấy gì vẫn phải thử classifier nếu classifier không phải CNN wrapper."""
+        with TemporaryDirectory() as temp_dir:
+            detector_path = Path(temp_dir) / "brain_detector.pt"
+            detector_path.write_bytes(b"weights")
+            classifier_path = Path(temp_dir) / "classifier.pt"
+            classifier_path.write_bytes(b"weights")
+            analyzer = MedicalImageAnalyzer(
+                config=MedicalImageAnalyzerConfig(
+                    model_path=classifier_path,
+                    working_dir=Path(temp_dir) / "work",
+                    reports_dir=Path(temp_dir) / "reports",
+                    processed_dir=Path(temp_dir) / "normalized",
+                    overlay_dir=Path(temp_dir) / "overlay",
+                    yolo_model_path=detector_path,
+                )
+            )
+            analyzer._load_default_backend = lambda: _FakeDetector([])  # type: ignore[method-assign]
+            analyzer._load_cnn_wrapper = lambda: None  # type: ignore[method-assign]
+            analyzer._load_classifier = lambda: SimpleNamespace(  # type: ignore[method-assign]
+                predict=lambda source, top_k=3: [SimpleNamespace(label="glioma", confidence=0.8)]
+            )
+
+            findings = analyzer._detect_findings(np.zeros((64, 64, 3), dtype=np.uint8))
+
+        self.assertEqual([(f.label, f.confidence) for f in findings], [("glioma", 0.8)])
+
     def test_normalize_bbox_rejects_zero_area_box(self) -> None:
         bbox, reliable = MedicalImageAnalyzer._normalize_bbox([4, 4, 4, 10], (20, 20, 3))
         self.assertIsNone(bbox)
@@ -1156,6 +1183,28 @@ class MedicalPipelineTests(unittest.TestCase):
         )
         self.assertEqual(risk, "high_suspicion")
         self.assertTrue(malignant)
+
+    def test_classify_findings_sorts_top_confidence_first(self) -> None:
+        """Detection cao nhất phải được xét trước, không phụ thuộc thứ tự model trả về."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        risk, malignant, _rec, _avg = analyzer._classify_findings(
+            [
+                DetectionFinding(label="normal", confidence=0.2, bbox=None),
+                DetectionFinding(label="glioma", confidence=0.9, bbox=None),
+            ]
+        )
+        self.assertEqual(risk, "high_suspicion")
+        self.assertTrue(malignant)
+
+    def test_classify_findings_pneumonia_not_malignant(self) -> None:
+        """Viêm phổi/COVID không phải ung thư: không được gắn cờ ác tính."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        for label in ("viral_pneumonia", "covid", "lung_opacity"):
+            risk, malignant, _rec, _avg = analyzer._classify_findings(
+                [DetectionFinding(label=label, confidence=0.9, bbox=None)]
+            )
+            self.assertFalse(malignant, label)
+            self.assertNotEqual(risk, "high_suspicion", label)
 
     def test_active_target_key_reset_when_auto_detect_fails(self) -> None:
         """_active_target_key không được tái dùng của request trước khi auto-detect thất bại."""

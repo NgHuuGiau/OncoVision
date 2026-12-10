@@ -211,7 +211,7 @@ class MedicalImageAnalyzer:
                 raise ValueError(f"NON_MEDICAL_IMAGE: {non_medical_reason}")
             if validation.status == "uncertain" and (
                 validation.modality is None or validation.error_code == "UNKNOWN_IMAGE_TYPE"
-            ):
+            ) and (requested_target_key is None or requested_modality_key is None):
                 raise ValueError(
                     "NON_MEDICAL_IMAGE: Không nhận diện được đây là ảnh y khoa hợp lệ "
                     "(CT, MRI, X-quang, siêu âm, nội soi...). Vui lòng tải lên đúng ảnh y khoa."
@@ -778,7 +778,11 @@ class MedicalImageAnalyzer:
             # Detector chạy trên ảnh đúng kích thước gốc, chưa qua chuẩn hóa modality:
             # model YOLO train trên pixel thô, preprocessing CT/US bóp mạnh recall của nó.
             detector_input = image if detect_image is None else detect_image
-            detections = self._detect_findings(detector_input, body_region=validation.body_region)
+            detections = sorted(
+                self._detect_findings(detector_input, body_region=validation.body_region),
+                key=lambda item: item.confidence,
+                reverse=True,
+            )
             if detections:
                 confidence = float(np.mean([item.confidence for item in detections]))
                 detect_stage = PipelineStageResult(
@@ -1249,7 +1253,11 @@ class MedicalImageAnalyzer:
                 yolo_detections = [d for d in yolo_detections if d.confidence >= min_conf]
                 return yolo_detections
             if cnn_wrapper is None:
-                return yolo_detections or []
+                # Detector không thấy gì: vẫn thử classifier nếu có file model classifier
+                # (model dạng centroid/ultralytics không phải CNN wrapper).
+                classifier_file = self._active_model_path()
+                if classifier_file is None or not Path(classifier_file).is_file():
+                    return yolo_detections or []
         if cnn_wrapper is not None:
             cnn_predictions = cnn_wrapper.predict(image, top_k=max(1, self.config.analyze_topk), tta=self.config.cnn_tta)
             # Lọc predictions có confidence thấp
@@ -1949,6 +1957,22 @@ class MedicalImageAnalyzer:
         "healthy",
         "clear",
         "negative",
+        # Tổn thương/bệnh không phải ung thư: vẫn cần bác sĩ xem nhưng không gắn ác tính.
+        "viral_pneumonia",
+        "pneumonia",
+        "covid",
+        "lung_opacity",
+        "tuberculosis",
+        "edema",
+        "hemorrhage",
+        "infarct",
+        "fracture",
+        "ulcer",
+        "erosion",
+        "polyp",
+        "cyst",
+        "back",
+        "norm",
     }
 
     def _classify_findings(self, detections: list[DetectionFinding]) -> tuple[str, bool, str, float]:
@@ -1978,6 +2002,8 @@ class MedicalImageAnalyzer:
             )
 
         average_confidence = sum(item.confidence for item in detections) / len(detections)
+        # Không giả định caller đã sort: top-1 phải là detection cao nhất.
+        detections = sorted(detections, key=lambda item: item.confidence, reverse=True)
         top_detection = detections[0]
         top_confidence = top_detection.confidence
         top_label = top_detection.label.lower().replace(" ", "_").replace("-", "_")
@@ -2000,7 +2026,7 @@ class MedicalImageAnalyzer:
         # Nhãn phủ định (mô hình báo không có bệnh) không bao giờ được gắn ác tính,
         # bất kể confidence cao mấy.
         is_negative = top_label in self._NEGATIVE_LABELS or any(
-            neg in top_label for neg in ("no_tumor", "no_cancer", "benign")
+            neg in top_label for neg in ("no_tumor", "no_cancer", "benign", "pneumonia", "covid")
         )
 
         # Xác định risk level dựa trên 3 mức ngưỡng từ config
