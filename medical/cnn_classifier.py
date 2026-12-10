@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import pickle
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -625,7 +626,9 @@ class MedicalCNNClassifierWrapper:
         has_fc = "fc.weight" in stripped_str
         has_classifier_1 = "classifier.1.weight" in stripped_str
         has_classifier_4 = "classifier.4.weight" in stripped_str
-        has_classifier_weight = "classifier.weight" in stripped_str and "classifier.bias" in stripped_str
+        # Classifier keys ở cấp cao nhất (không nằm dưới backbone.) = head tuyến tính,
+        # bất kể state_dict có backbone. prefix hay không.
+        has_top_level_classifier_weight = "classifier.weight" in keys and "classifier.bias" in keys
         has_backbone_classifier_weight = "backbone.classifier.weight" in keys_str and "backbone.classifier.bias" in keys_str
         has_head_prefix = any(k.startswith("head.") for k in keys)
         
@@ -634,7 +637,7 @@ class MedicalCNNClassifierWrapper:
         #   Also: DenseNet with backbone prefix has backbone.classifier.weight + backbone.classifier.bias
         # - MLP head: multi-layer with classifier.0, classifier.1, classifier.4 pattern
         is_mlp_head = has_classifier_1 and has_classifier_4  # MLP has 3 layers: 0, 1, 4
-        is_simple_linear = (not has_backbone_prefix and has_classifier_weight) or has_fc or has_head_prefix or has_backbone_classifier_weight
+        is_simple_linear = has_top_level_classifier_weight or has_fc or has_head_prefix or has_backbone_classifier_weight
         
         if is_simple_linear and not is_mlp_head:
             head = "linear"
@@ -719,6 +722,53 @@ class MedicalCNNClassifierWrapper:
         """
         remapped = dict(state_dict)
         
+        # HuggingFace Swin (swin.embeddings/encoder/layernorm, q/k/v tách rời) -> timm Swin.
+        # Checkpoint này dùng naming của transformers (layernorm_before, attention.self.query...),
+        # không phải naming timm (norm1, attn.qkv...), nên phải map cả cây key.
+        if any(k.startswith("backbone.swin.encoder.") for k in state_dict):
+            hf_qkv_pattern = re.compile(
+                r"^backbone\.swin\.encoder\.layers\.(\d+)\.blocks\.(\d+)\."
+                r"attention\.self\.(query|key|value)\.(weight|bias)$"
+            )
+            # HF gắn downsample vào cuối stage N; timm gắn vào đầu stage N+1.
+            hf_downsample_pattern = re.compile(r"^backbone\.swin\.encoder\.layers\.(\d+)\.downsample\.(.+)$")
+            hf_simple_map = {
+                "backbone.swin.embeddings.patch_embeddings.projection.": "backbone.patch_embed.proj.",
+                "backbone.swin.embeddings.norm.": "backbone.patch_embed.norm.",
+                "backbone.swin.layernorm.": "backbone.norm.",
+                "attention.output.dense.": "attn.proj.",
+                "attention.self.relative_position_bias_table": "attn.relative_position_bias_table",
+                "intermediate.dense.": "mlp.fc1.",
+                "output.dense.": "mlp.fc2.",
+                "layernorm_before.": "norm1.",
+                "layernorm_after.": "norm2.",
+            }
+            hf_sd: dict[str, torch.Tensor] = {}
+            qkv_parts: dict[str, dict[str, torch.Tensor]] = {}
+            for key, val in remapped.items():
+                match = hf_qkv_pattern.match(key)
+                if match:
+                    layer, block, part, param = match.groups()
+                    target = f"backbone.layers.{layer}.blocks.{block}.attn.qkv.{param}"
+                    qkv_parts.setdefault(target, {})[part] = val
+                    continue
+                match = hf_downsample_pattern.match(key)
+                if match:
+                    layer, rest = match.groups()
+                    hf_sd[f"backbone.layers.{int(layer) + 1}.downsample.{rest}"] = val
+                    continue
+                if key.endswith("attention.self.relative_position_index"):
+                    continue
+                new_key = key
+                for old, new in hf_simple_map.items():
+                    new_key = new_key.replace(old, new)
+                new_key = new_key.replace("backbone.swin.encoder.layers.", "backbone.layers.", 1)
+                new_key = new_key.replace("backbone.swin.", "backbone.", 1)
+                hf_sd[new_key] = val
+            for target, parts in qkv_parts.items():
+                hf_sd[target] = torch.cat([parts["query"], parts["key"], parts["value"]], dim=0)
+            remapped = hf_sd
+
         # Check if checkpoint has backbone.classifier.weight/bias but model expects classifier.weight/bias
         if "classifier.weight" in model_keys and "backbone.classifier.weight" in state_dict:
             if "classifier.weight" not in state_dict:

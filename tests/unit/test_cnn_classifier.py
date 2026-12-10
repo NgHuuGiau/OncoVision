@@ -153,6 +153,43 @@ class CNNClassifierTests(unittest.TestCase):
                 MedicalCNNClassifierWrapper.load(path, device="cpu")
             self.assertIn("Key mismatch after remap", str(cm.exception))
 
+    def test_linear_head_detected_with_backbone_prefix(self) -> None:
+        """classifier.weight/bias ở cấp cao nhất là head tuyến tính, dù có backbone. prefix."""
+        from medical.cnn_classifier import MedicalCNNClassifierWrapper
+
+        keys = ["backbone.features.0.0.weight", "classifier.weight", "classifier.bias"]
+        _, head = MedicalCNNClassifierWrapper._detect_backbone_and_head(keys, 3, "efficientnet_b0", "mlp")
+        self.assertEqual(head, "linear")
+
+    def test_huggingface_swin_remap_to_timm(self) -> None:
+        """Checkpoint HF Swin (q/k/v tách, downsample lệch stage) phải map đúng sang timm Swin."""
+        import torch
+
+        from medical.cnn_classifier import MedicalCNNClassifierWrapper
+
+        hf_sd = {
+            "backbone.swin.embeddings.norm.weight": torch.zeros(4),
+            "backbone.swin.encoder.layers.0.blocks.0.layernorm_before.weight": torch.zeros(4),
+            "backbone.swin.encoder.layers.0.blocks.0.attention.self.query.weight": torch.ones(2, 4),
+            "backbone.swin.encoder.layers.0.blocks.0.attention.self.key.weight": torch.full((2, 4), 2.0),
+            "backbone.swin.encoder.layers.0.blocks.0.attention.self.value.weight": torch.full((2, 4), 3.0),
+            "backbone.swin.encoder.layers.0.blocks.0.attention.self.relative_position_index": torch.zeros(1, 1),
+            "backbone.swin.encoder.layers.0.downsample.norm.weight": torch.zeros(4),
+        }
+        model_keys = {
+            "backbone.patch_embed.norm.weight",
+            "backbone.layers.0.blocks.0.norm1.weight",
+            "backbone.layers.0.blocks.0.attn.qkv.weight",
+            "backbone.layers.1.downsample.norm.weight",
+        }
+        out = MedicalCNNClassifierWrapper._remap_state_dict_for_model(hf_sd, model_keys, "linear")
+        self.assertEqual(set(out), model_keys)
+        qkv = out["backbone.layers.0.blocks.0.attn.qkv.weight"]
+        self.assertEqual(tuple(qkv.shape), (6, 4))
+        self.assertTrue(torch.equal(qkv[0:2], torch.ones(2, 4)))
+        self.assertTrue(torch.equal(qkv[2:4], torch.full((2, 4), 2.0)))
+        self.assertTrue(torch.equal(qkv[4:6], torch.full((2, 4), 3.0)))
+
     def test_detect_cnn_checkpoint(self) -> None:
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "cnn_model.pt"
