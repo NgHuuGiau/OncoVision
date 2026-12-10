@@ -22,7 +22,7 @@ _TAG_MARGIN = 4
 
 
 def _color_for_label(label: str) -> tuple[int, int, int]:
-    digest = hashlib.md5(label.encode("utf-8")).digest()
+    digest = hashlib.md5(label.encode("utf-8"), usedforsecurity=False).digest()
     index = digest[0] % len(_COLOR_PALETTE)
     return _COLOR_PALETTE[index]
 

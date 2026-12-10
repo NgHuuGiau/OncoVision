@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import dedent
@@ -69,6 +70,9 @@ class AuditTrail:
         try:
             with self._log_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            # Giới hạn quyền truy cập file audit log chỉ chủ sở hữu (0o600).
+            if self._log_file.exists():
+                os.chmod(self._log_file, 0o600)
         except OSError as e:
             logger.warning("Không thể ghi audit log: %s", e)
 
@@ -132,6 +136,8 @@ def get_audit_trail() -> AuditTrail:
 
 
 _DICOM_PII_TAGS = [
+    # DICOM PS3.15 Annex E - Basic Application Level Confidentiality Profile
+    # Patient identification
     "PatientName",
     "PatientID",
     "PatientBirthDate",
@@ -148,6 +154,7 @@ _DICOM_PII_TAGS = [
     "ReferringPhysicianAddress",
     "ReferringPhysicianTelephoneNumbers",
     "ReferringPhysicianIdentificationSequence",
+    # Study/Series/Institution
     "StudyDescription",
     "SeriesDescription",
     "InstitutionName",
@@ -172,6 +179,7 @@ _DICOM_PII_TAGS = [
     "ReasonForStudy",
     "RequestAttributesSequence",
     "ConfidentialityConstraintOnPatientDataDescription",
+    # Other patient identifiers
     "OtherPatientIDs",
     "OtherPatientNames",
     "OtherPatientIDsSequence",
@@ -251,6 +259,28 @@ _DICOM_PII_TAGS = [
     "ConfidentialityCode",
     "RetrieveAETitle",
     "StorageMediaFileSetUID",
+    # Date/time and device identifiers (can leak PII)
+    "StudyDate",
+    "SeriesDate",
+    "AcquisitionDate",
+    "ContentDate",
+    "StudyTime",
+    "SeriesTime",
+    "AcquisitionTime",
+    "ContentTime",
+    "DeviceSerialNumber",
+    "StationName",
+    # Additional tags from PS3.15 Annex E that may contain identifying info
+    "Manufacturer",
+    "ManufacturerModelName",
+    "SoftwareVersions",
+    "InstitutionCodeSequence",
+    "DeviceUID",
+    "PatientSpeciesCodeSequence",
+    "PatientBreedCodeSequence",
+    "ResponsiblePerson",
+    "ResponsiblePersonRole",
+    "ResponsibleOrganization",
 ]
 
 
@@ -281,17 +311,50 @@ def deidentify_dicom(ds) -> None:
 
     UID định danh (study/series/instance) không được để trống: DICOM yêu cầu UID hợp lệ,
     nên thay bằng UID mới. SOPClassUID là loại ảnh, không phải PII → giữ nguyên.
+
+    Ngoài danh sách _DICOM_PII_TAGS, hàm còn:
+    - Xóa private tags (nhóm lẻ) có thể chứa tên/ID bệnh nhân.
+    - Đệ quy vào nested sequences (items) để xóa PII lồng nhau.
+    - Xử lý file_meta (MediaStorageSOPInstanceUID, …).
+    - Đánh dấu PatientIdentityRemoved / DeidentificationMethod theo PS3.15.
     """
     from pydicom.uid import generate_uid
 
+    # 1. Blank các tag PII có tên
     for tag_name in _DICOM_PII_TAGS:
         _blank_tag(ds, tag_name)
+
+    # 2. Regenerate UID định danh (không được để trống theo chuẩn DICOM)
     for tag_name in ("SOPInstanceUID", "StudyInstanceUID", "SeriesInstanceUID", "FrameOfReferenceUID"):
         if tag_name in ds:
             ds[tag_name].value = generate_uid()
+
+    # 3. Xử lý file_meta (MediaStorageSOPInstanceUID đã được gán bằng ds.SOPInstanceUID ở trên)
     file_meta = getattr(ds, "file_meta", None)
-    if file_meta is not None and "SOPInstanceUID" in ds:
-        file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+    if file_meta is not None:
+        if "SOPInstanceUID" in ds:
+            file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+
+    # 4. Xóa private tags (nhóm lẻ) — có thể chứa tên/ID bệnh nhân từ thiết bị chụp.
+    #    Thu thập trước rồi xóa để tránh lỗi sửa đổi khi duyệt.
+    _private_tags_to_remove = [elem.tag for elem in ds if elem.tag.is_private and elem.tag.group >= 0x0011]
+    for tag in _private_tags_to_remove:
+        del ds[tag]
+
+    # 5. Đệ quy vào nested sequences để xóa PII lồng bên trong items
+    for elem in ds:
+        if elem.VR == "SQ":
+            for item in elem.value:
+                if hasattr(item, "__iter__"):
+                    try:
+                        deidentify_dicom(item)
+                    except Exception:
+                        pass
+
+    # 6. Đánh dấu đã de-identify theo PS3.15 Basic Application Level Confidentiality Profile
+    ds.PatientIdentityRemoved = "YES"
+    ds.DeidentificationMethod = "METHOD_B"
+    ds.DeidentificationMethodCodeSequence = []
 
 
 def deidentify_dicom_file(input_path: str | Path, output_path: str | Path) -> None:

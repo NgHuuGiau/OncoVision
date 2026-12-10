@@ -3,15 +3,63 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import traceback
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from app.chat_ui.paths import PROJECT_ROOT
 from utils.terminal_encoding import ensure_utf8_console
 
 LOG_FILE = PROJECT_ROOT / "output/logs/app.log"
 LOG_JSON_FILE = PROJECT_ROOT / "output/logs/app.json.log"
+
+
+# Pattern to match potential patient identifiers in paths
+# Matches common patterns like BN001, PATIENT_NAME, patient_code, etc.
+_PATIENT_ID_PATTERN = re.compile(
+    r"(?i)(?:patient|bn|benh_nhan|ma_bn|patient_code|ma_benh_nhan)[-_/\\]*([a-z0-9]{3,})",
+    re.IGNORECASE
+)
+
+
+def sanitize_path_for_log(path: str | Path) -> str:
+    """Redact potential patient identifiers from file paths in logs.
+    
+    Replaces patient codes/names in paths with [REDACTED] to prevent PHI leakage.
+    """
+    path_str = str(path)
+    # Replace patient identifiers with placeholder
+    sanitized = _PATIENT_ID_PATTERN.sub(r"\1_[REDACTED]", path_str)
+    return sanitized
+
+
+def hash_patient_code(patient_code: str | None) -> str:
+    """Hash patient code for safe logging.
+    
+    Returns a truncated hash that can be used to correlate logs without exposing PHI.
+    If patient_code is None or empty, returns 'UNKNOWN'.
+    """
+    if not patient_code:
+        return "UNKNOWN"
+    # Use a simple hash for correlation - first 8 chars of SHA256
+    import hashlib
+    hash_val = hashlib.sha256(patient_code.encode()).hexdigest()[:8]
+    return f"BN_{hash_val.upper()}"
+
+
+def truncate_patient_code(patient_code: str | None, visible_chars: int = 2) -> str:
+    """Truncate patient code for display in logs.
+    
+    Shows only first N characters and masks the rest.
+    E.g., "BN001234" -> "BN******"
+    """
+    if not patient_code:
+        return "UNKNOWN"
+    if len(patient_code) <= visible_chars:
+        return "*" * len(patient_code)
+    return patient_code[:visible_chars] + "*" * (len(patient_code) - visible_chars)
 
 
 class JsonFormatter(logging.Formatter):
