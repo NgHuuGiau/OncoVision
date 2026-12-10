@@ -131,3 +131,11 @@ scripts/archive/
 
 # Database migration utility
 utils/migrations.py
+
+# Test/build artifacts left at repo root
+/pytest_*.txt
+/test_*.txt
+/wc*.txt
+/wf_*.txt
+/unit_batch*.txt
+/build_verify*
