@@ -6,6 +6,7 @@ Hỗ trợ 2D images, videos, và 3D volumes (NIfTI/DICOM).
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -73,6 +74,7 @@ from medical.volume_inference import (
     render_volume_overlay,
 )
 from utils.draw_utils import draw_detection_results
+from utils.logger import sanitize_path_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -257,8 +259,10 @@ class MedicalImageAnalyzer:
                     "TARGET_MISMATCH: Vùng cơ thể nhận diện từ ảnh không khớp nhóm ung thư đã chọn."
                 )
             validation = replace(validation, body_region=requested_body_region)
-        # Xác định target_key: ưu tiên requested > validation > auto-detect từ pixel
-        
+        # Xác định target_key: ưu tiên requested > validation > auto-detect từ pixel.
+        # Reset trước mỗi lần gọi để auto-detect thất bại không tái dùng target của request trước.
+        self._active_target_key = None
+
         if requested_target_key is not None:
             self._active_target_key = requested_target_key
         elif validation.body_region is not None:
@@ -1091,6 +1095,12 @@ class MedicalImageAnalyzer:
             tensor = _load_image_as_tensor(image, image_size=self.config.cnn_image_size, assume_bgr=True)
             tensor = tensor.unsqueeze(0)
             device = getattr(cnn_wrapper, "device", "cpu")
+            # Cast tensor khớp dtype của model (fp16 trên CUDA, fp32 trên CPU) để tránh lỗi type mismatch.
+            try:
+                model_dtype = next(cnn_wrapper.model.parameters()).dtype
+            except StopIteration:
+                model_dtype = tensor.dtype
+            tensor = tensor.to(device=device, dtype=model_dtype)
             estimator = MCDropoutUncertainty(
                 cnn_wrapper.model,
                 num_samples=self.config.mc_dropout_samples,
@@ -1100,6 +1110,8 @@ class MedicalImageAnalyzer:
             entropy = float(result.entropy[0]) if len(result.entropy) else 0.0
             confidence = float(result.confidence)
             high_uncertainty = confidence < self.config.certainty_threshold
+            # Đảm bảo model quay lại eval mode sau khi MC-dropout (đã bật dropout lên train).
+            cnn_wrapper.model.eval()
             return {
                 "predicted_label": result.predicted_label,
                 "confidence": confidence,
@@ -1385,13 +1397,12 @@ class MedicalImageAnalyzer:
             return None, True
         height, width = image_shape[:2]
         orig_x1, orig_y1, orig_x2, orig_y2 = coordinates
-        # Clamp tọa độ vào giới hạn ảnh để tránh bbox vượt khỏi ảnh
-        # Dùng width-1 và height-1 vì tọa độ pixel tối đa là width-1, height-1
-        clamped_x1, clamped_x2 = sorted((max(0, min(width - 1, orig_x1)), max(0, min(width - 1, orig_x2))))
-        clamped_y1, clamped_y2 = sorted((max(0, min(height - 1, orig_y1)), max(0, min(height - 1, orig_y2))))
+        # Clamp tọa độ vào giới hạn ảnh. xyxy cho phép x2=width, y2=height.
+        clamped_x1, clamped_x2 = sorted((max(0, min(width, orig_x1)), max(0, min(width, orig_x2))))
+        clamped_y1, clamped_y2 = sorted((max(0, min(height, orig_y1)), max(0, min(height, orig_y2))))
         # Kiểm tra bbox hợp lệ: width và height phải > 0
         if clamped_x2 <= clamped_x1 or clamped_y2 <= clamped_y1:
-            return None, True
+            return None, False
         # --- Đánh giá độ đáng tin của bbox ---
         is_reliable = True
 
@@ -1524,8 +1535,8 @@ class MedicalImageAnalyzer:
             cnn_confidence = float(cnn_prediction.get("confidence", 0.0))
         except Exception:
             logger.warning("[Ensemble] Không thể predict CNN cho ensemble", exc_info=True)
-            cnn_label = ""
-            cnn_confidence = 0.0
+            # CNN lỗi: không ép nhãn hay làm giảm confidence của YOLO; trả về detections gốc.
+            return yolo_detections
 
         return self._weighted_ensemble_detections(yolo_detections, cnn_label, cnn_confidence)
 
@@ -1628,7 +1639,7 @@ class MedicalImageAnalyzer:
             if dicom_modality:
                 modality = dicom_modality.upper()
         except Exception:
-            logger.warning("[DICOM] Không đọc được Modality từ %s", source, exc_info=True)
+            logger.warning("[DICOM] Không đọc được Modality từ %s", sanitize_path_for_log(source), exc_info=True)
             modality = None
 
         self._dicom_modality_cache[source] = modality
@@ -1663,12 +1674,14 @@ class MedicalImageAnalyzer:
 
 
         if base_result.modality is None or base_result.modality_confidence < self.config.validation_min_confidence:
-            cnn_modality = self._predict_modality_with_cnn(source)
-            if cnn_modality is not None:
+            cnn_result = self._predict_modality_with_cnn(source)
+            if cnn_result is not None:
+                cnn_modality_raw, cnn_confidence = cnn_result
+                cnn_modality = _canonical_modality(cnn_modality_raw) or cnn_modality_raw
                 updated = replace(
                     base_result,
                     modality=cnn_modality,
-                    modality_confidence=max(base_result.modality_confidence, 0.9),
+                    modality_confidence=min(max(base_result.modality_confidence, cnn_confidence), 1.0),
                 )
 
 
@@ -1685,7 +1698,7 @@ class MedicalImageAnalyzer:
                 return updated
         return base_result
 
-    def _predict_modality_with_cnn(self, image_path: str | Path) -> str | None:
+    def _predict_modality_with_cnn(self, image_path: str | Path) -> tuple[str, float] | None:
         wrapper = self._load_modality_wrapper()
         if wrapper is None:
             return None
@@ -1698,7 +1711,7 @@ class MedicalImageAnalyzer:
             confidence = float(top.get("confidence", 0.0))
             if confidence < self.config.validation_min_confidence:
                 return None
-            return label
+            return label, confidence
         except Exception:
             logger.warning("[ModalityCNN] Không dự đoán được modality", exc_info=True)
             return None
@@ -1712,7 +1725,7 @@ class MedicalImageAnalyzer:
                 backend = YOLO(str(detector_path))
                 self._validate_detector_backend(backend)
                 self._detector_backend_path = detector_path
-                return backend
+                return backend  # type: ignore[return-value]
             except Exception as exc:
                 # Detector hỏng/sai loại không nên làm sập cả ca: bỏ định vị, dùng classifier.
                 logger.warning("Bỏ qua detector không dùng được %s: %s", detector_path, exc)
@@ -1862,12 +1875,12 @@ class MedicalImageAnalyzer:
             source_item = (
                 source_frame_detections[index]
                 if source_frame_detections is not None and index < len(source_frame_detections)
-                else item
+                else None
             )
             # coordinate_frame mô tả hệ của "bbox" (canvas), không phải của "bbox_source".
             bbox_frame = (
                 "source_image"
-                if coordinate_frame == "source_image" and item.bbox == source_item.bbox
+                if coordinate_frame == "source_image" and item.bbox is not None and item.bbox == (source_item.bbox if source_item else None)
                 else "normalized_canvas"
             )
             bbox_reliable = getattr(item, "bbox_reliable", True)
@@ -1881,19 +1894,21 @@ class MedicalImageAnalyzer:
                     bbox_image_size = canvas_size
             # bbox_source_image_size ghi rõ kích thước ảnh mà 'bbox_source' áp dụng
             bbox_source_image_size = None
-            if source_item.bbox is not None:
+            if source_item is not None and source_item.bbox is not None:
                 bbox_source_image_size = source_size
             payloads.append(
                 {
                     "label": item.label,
                     "confidence": item.confidence,
                     "bbox": list(item.bbox) if item.bbox else None,
-                    "bbox_source": list(source_item.bbox) if source_item.bbox else None,
+                    "bbox_source": list(source_item.bbox) if source_item is not None and source_item.bbox else None,
                     "bbox_image_size": bbox_image_size,
                     "bbox_source_image_size": bbox_source_image_size,
                     "segmentation": [list(point) for point in item.segmentation] if item.segmentation else None,
                     "segmentation_source": (
-                        [list(point) for point in source_item.segmentation] if source_item.segmentation else None
+                        [list(point) for point in source_item.segmentation]
+                        if source_item is not None and source_item.segmentation
+                        else None
                     ),
                     "frame_index": item.frame_index,
                     "timestamp_seconds": item.timestamp_seconds,
@@ -1922,6 +1937,18 @@ class MedicalImageAnalyzer:
         "acoustic_neuroma",
         "craniopharyngioma",
         "choroid_plexus papilloma",
+    }
+
+    # Nhãn phủ định (model đang báo không có bệnh / lành tính rõ ràng)
+    # không bao giờ được gắn suspected_malignant = True, bất kể confidence cao mấy.
+    _NEGATIVE_LABELS: ClassVar[set[str]] = {
+        "no_tumor",
+        "normal",
+        "no_cancer",
+        "benign",
+        "healthy",
+        "clear",
+        "negative",
     }
 
     def _classify_findings(self, detections: list[DetectionFinding]) -> tuple[str, bool, str, float]:
@@ -1955,13 +1982,32 @@ class MedicalImageAnalyzer:
         top_confidence = top_detection.confidence
         top_label = top_detection.label.lower().replace(" ", "_").replace("-", "_")
 
+        # Confidence không hữu hạn (NaN / ±inf) không thể dùng để phân loại;
+        # trả về uncertain thay vì rơi vào nhánh ác tính và산 xuất JSON không hợp lệ.
+        if not math.isfinite(top_confidence):
+            return (
+                "uncertain",
+                False,
+                "Điểm dự đoán của model không xác định. Cần được nhân viên y tế đánh giá trước khi đưa ra nhận định lâm sàng.",
+                0.0,
+            )
+
         # Kiểm tra xem nhãn có thuộc nhóm thường lành tính không
         is_benign_predominant = top_label in self._BENIGN_PREDOMINANT_LABELS or any(
             benign in top_label for benign in ("meningioma", "adenoma", "hemangioma", "lipoma", "schwannoma")
         )
 
-        # Xác định risk level dựa trên 3 mức ngưỡng
-        if top_confidence < 0.35:
+        # Nhãn phủ định (mô hình báo không có bệnh) không bao giờ được gắn ác tính,
+        # bất kể confidence cao mấy.
+        is_negative = top_label in self._NEGATIVE_LABELS or any(
+            neg in top_label for neg in ("no_tumor", "no_cancer", "benign")
+        )
+
+        # Xác định risk level dựa trên 3 mức ngưỡng từ config
+        cfg = getattr(self, "config", None)
+        high_threshold = float(getattr(cfg, "classify_high_risk_threshold", 0.65)) if cfg else 0.65
+        medium_threshold = float(getattr(cfg, "classify_medium_risk_threshold", 0.35)) if cfg else 0.35
+        if top_confidence < medium_threshold:
             risk_level = "low_suspicion"
             suspected_malignant = False
             recommendation = (
@@ -1969,7 +2015,7 @@ class MedicalImageAnalyzer:
                 "Đây là nhãn và điểm dự đoán của model, không phải kết luận về vị trí tổn thương hay mức độ nghiêm trọng. "
                 "Cần được nhân viên y tế đánh giá trước khi đưa ra nhận định lâm sàng."
             )
-        elif top_confidence < 0.65:
+        elif top_confidence < high_threshold:
             risk_level = "indeterminate"
             suspected_malignant = False
             recommendation = (
@@ -1983,7 +2029,18 @@ class MedicalImageAnalyzer:
             # Confidence cao (> 65%): cần ưu tiên khám cao cho mọi loại nhãn.
             # Ngay cả nhãn thường lành tính cũng cần được bác sĩ đánh giá sớm
             # vì có thể có ngoại lệ (meningioma WHO grade II/III, v.v.).
-            if is_benign_predominant:
+            if is_negative:
+                # Mô hình đang báo rõ ràng "không có bệnh" → không gắn ác tính,
+                # chỉ cần đánh giá y tế để xác nhận.
+                risk_level = "indeterminate"
+                suspected_malignant = False
+                recommendation = (
+                    f"Mô hình báo rõ ràng nhãn '{top_detection.label}', cần được bác sĩ đánh giá sớm để xác nhận. "
+                    "Điểm dự đoán cao chỉ phản ánh mô hình nhận diện rõ ràng, không đồng nghĩa với tính ác tính. "
+                    "Chỉ có bác sĩ và giải phẫu bệnh mới kết luận được lành tính hay ác tính. "
+                    "Cần được nhân viên y tế đánh giá và xét nghiệm bổ sung trước khi đưa ra nhận định lâm sàng."
+                )
+            elif is_benign_predominant:
                 risk_level = "high_suspicion"
                 suspected_malignant = False
                 recommendation = (
@@ -2031,9 +2088,13 @@ class MedicalImageAnalyzer:
                 except Exception as exc:
                     report.record_error(str(exc))
                     report.record_skipped(source)
-                    return None
+                    # De-identification thất bại đối với ảnh y khoa (DICOM) chứa PII:
+                    # từ chối xử lý thay vì tiếp tục với file gốc rò rỉ thông tin bệnh nhân.
+                    raise ValueError(f"DEID_FAILED: Không thể vô danh hóa {source.name}: {exc}")
             logger.info("[Compliance] %s", report.summary)
             return target if target.exists() else None
+        except ValueError:
+            raise
         except Exception:
             logger.warning("[Compliance] De-identification failed", exc_info=True)
             return None

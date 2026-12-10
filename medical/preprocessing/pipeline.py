@@ -86,7 +86,8 @@ def _load_image_array(path: Path) -> np.ndarray:
                 logger.warning("[Preprocess] apply_voi_lut failed: %s", exc, exc_info=True)
             if getattr(ds, "PhotometricInterpretation", "").upper() == "MONOCHROME1":
                 array = np.max(array) - array
-            array = array / max(array.max(), 1e-6) * 255
+            max_val = float(array.max())
+            array = array / max(max_val, 1e-6) * 255
             return np.clip(array, 0, 255).astype(np.uint8)
         except Exception as exc:
             logger.warning("[Preprocess] DICOM load failed: %s", exc, exc_info=True)

@@ -41,9 +41,26 @@ def _get_target_conv_layer(model: nn.Module, backbone_name: str) -> nn.Module:
     elif backbone_name in {"efficientnet_b0", "efficientnet_b2", "efficientnet_b3"} or backbone_name == "convnext_tiny":
         return backbone.features[-1]
     elif backbone_name.startswith("swin_"):
-        return backbone.features[-1][-1].mlp
+        # timm Swin models have `layers` attribute with blocks
+        # Return the last block's norm2 (after attention) for 4D-like features
+        if hasattr(backbone, "layers"):
+            last_layer = backbone.layers[-1]
+            if hasattr(last_layer, "blocks") and len(last_layer.blocks) > 0:
+                # Return the last block's output (after mlp)
+                return last_layer.blocks[-1]
+        # Fallback
+        if hasattr(backbone, "features"):
+            return backbone.features[-1]
+        raise GradCAMUnsupportedError(f"Không tìm thấy layer phù hợp cho Swin backbone: {backbone_name}")
     elif backbone_name.startswith("vit_"):
-        return backbone.encoder.layers[-1].mlp
+        # timm ViT models have `blocks` attribute
+        # Return the last block's norm2 (after attention) for 4D-like features
+        if hasattr(backbone, "blocks"):
+            return backbone.blocks[-1]
+        # Fallback for older timm versions with encoder.layers
+        if hasattr(backbone, "encoder") and hasattr(backbone.encoder, "layers"):
+            return backbone.encoder.layers[-1]
+        raise GradCAMUnsupportedError(f"Không tìm thấy layer phù hợp cho ViT backbone: {backbone_name}")
     raise GradCAMUnsupportedError(f"Backbone '{backbone_name}' không hỗ trợ Grad-CAM.")
 
 
@@ -118,6 +135,27 @@ class GradCAM:
         gradients = self.gradients
         if activations is None or gradients is None:
             raise GradCAMError("Chua co dac trung hoac gradient.")
+        
+        # Handle 3D activations from ViT/Swin (B, N, C) where N = num_patches + 1 (CLS)
+        # Reshape to 4D (B, C, H, W) for GradCAM computation
+        if activations.dim() == 3:
+            # activations: (B, N, C) -> remove CLS token -> (B, N-1, C) -> reshape to (B, C, H, W)
+            batch_size, num_tokens, channels = activations.shape
+            # Remove CLS token (first token)
+            patch_activations = activations[:, 1:, :]  # (B, N-1, C)
+            patch_gradients = gradients[:, 1:, :] if gradients.dim() == 3 else gradients
+            # Calculate H, W from number of patches (assume square)
+            num_patches = patch_activations.shape[1]
+            h = w = int(num_patches ** 0.5)
+            if h * w != num_patches:
+                # Non-square, use approximate
+                h = int(num_patches ** 0.5)
+                w = (num_patches + h - 1) // h
+            # Reshape to (B, C, H, W)
+            activations = patch_activations.transpose(1, 2).reshape(batch_size, channels, h, w)
+            if patch_gradients.dim() == 3:
+                gradients = patch_gradients.transpose(1, 2).reshape(batch_size, channels, h, w)
+        
         weights = gradients.mean(dim=(2, 3), keepdim=True)
         cam_tensor = (weights * activations).sum(dim=1, keepdim=True)
         cam_tensor = torch.relu(cam_tensor)
@@ -160,6 +198,21 @@ class GradCAMPlusPlus(GradCAM):
         gradients = self.gradients
         if activations is None or gradients is None:
             raise GradCAMError("Chua co dac trung hoac gradient.")
+        
+        # Handle 3D activations from ViT/Swin (B, N, C) where N = num_patches + 1 (CLS)
+        if activations.dim() == 3:
+            batch_size, num_tokens, channels = activations.shape
+            patch_activations = activations[:, 1:, :]
+            patch_gradients = gradients[:, 1:, :] if gradients.dim() == 3 else gradients
+            num_patches = patch_activations.shape[1]
+            h = w = int(num_patches ** 0.5)
+            if h * w != num_patches:
+                h = int(num_patches ** 0.5)
+                w = (num_patches + h - 1) // h
+            activations = patch_activations.transpose(1, 2).reshape(batch_size, channels, h, w)
+            if patch_gradients.dim() == 3:
+                gradients = patch_gradients.transpose(1, 2).reshape(batch_size, channels, h, w)
+        
         grads_power_2 = gradients ** 2
         grads_power_3 = grads_power_2 * gradients
         sum_activations = (activations * grads_power_2).sum(dim=(2, 3), keepdim=True) + 1e-6
@@ -198,6 +251,19 @@ class EigenCAM:
         if self.activations is None:
             raise GradCAMError("Chua co activations.")
         acts = self.activations.squeeze(0).cpu().numpy()
+        
+        # Handle 3D activations from ViT/Swin (N, C) where N = num_patches + 1 (CLS)
+        if acts.ndim == 2:
+            # Remove CLS token
+            acts = acts[1:, :]  # (N-1, C)
+            num_patches = acts.shape[0]
+            h = w = int(num_patches ** 0.5)
+            if h * w != num_patches:
+                h = int(num_patches ** 0.5)
+                w = (num_patches + h - 1) // h
+            # Reshape to (H, W, C) then transpose to (C, H, W)
+            acts = acts.reshape(h, w, acts.shape[1]).transpose(2, 0, 1)
+        
         reshaped = acts.reshape(acts.shape[0], -1)
         reshaped = reshaped - reshaped.mean(axis=1, keepdims=True)
         _, _, Vt = np.linalg.svd(reshaped, full_matrices=False)
@@ -243,6 +309,20 @@ class ScoreCAM:
         if self.activations is None:
             raise GradCAMError("Chua co activations.")
         acts = self.activations.squeeze(0)
+        
+        # Handle 3D activations from ViT/Swin (N, C) where N = num_patches + 1 (CLS)
+        if acts.dim() == 2:
+            # Remove CLS token
+            acts = acts[1:, :]  # (N-1, C)
+            num_patches = acts.shape[0]
+            h = w = int(num_patches ** 0.5)
+            if h * w != num_patches:
+                h = int(num_patches ** 0.5)
+                w = (num_patches + h - 1) // h
+            # Reshape to (H, W, C) then permute to (C, H, W) for interpolation
+            acts = acts.reshape(h, w, acts.shape[1]).permute(2, 0, 1)
+            acts = acts.to(self.device)
+        
         cams = []
         for i in range(acts.shape[0]):
             mask = torch.sigmoid(acts[i].unsqueeze(0).unsqueeze(0))
@@ -297,15 +377,29 @@ class AttentionRollout:
             _ = self.model(x)
         if not self.attentions:
             return np.zeros((x.shape[2], x.shape[3]), dtype=np.float32)
-        rollout = self.attentions[0].mean(dim=1).cpu().numpy()[0]
+        # Attention weights shape: (batch, heads, seq_len, seq_len)
+        # Average over heads
+        rollout = self.attentions[0].mean(dim=1)  # (batch, seq_len, seq_len)
         for attn in self.attentions[1:]:
-            attn_mean = attn.mean(dim=1).cpu().numpy()[0]
+            attn_mean = attn.mean(dim=1)
             rollout = rollout @ attn_mean
-        rollout = rollout.reshape(int(np.sqrt(rollout.shape[0])), -1)
-        if rollout.max() > rollout.min():
-            rollout = (rollout - rollout.min()) / (rollout.max() - rollout.min())
-        rollout = _resize_heatmap(rollout, (x.shape[3], x.shape[2]))
-        return rollout.astype(np.float32)
+        # rollout shape: (batch, seq_len, seq_len)
+        # Take attention from CLS token to all patches (first row, excluding CLS)
+        rollout = rollout[0, 0, 1:]  # (seq_len - 1,)
+        num_patches = rollout.shape[0]
+        # Reshape to 2D grid (handle non-square patches)
+        h = w = int(num_patches ** 0.5)
+        if h * w != num_patches:
+            h = int(num_patches ** 0.5)
+            w = (num_patches + h - 1) // h
+            # Pad if needed
+            if h * w > num_patches:
+                rollout = torch.cat([rollout, torch.zeros(h * w - num_patches, device=rollout.device)])
+        rollout_np = rollout.reshape(h, w).cpu().numpy()
+        if rollout_np.max() > rollout_np.min():
+            rollout_np = (rollout_np - rollout_np.min()) / (rollout_np.max() - rollout_np.min())
+        rollout_np = _resize_heatmap(rollout_np, (x.shape[3], x.shape[2]))
+        return rollout_np.astype(np.float32)
 
     def remove_hooks(self) -> None:
         for handle in self._handles:

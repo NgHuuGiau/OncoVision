@@ -126,14 +126,16 @@ def get_organ_highlights(cancer_key: str, language: str = "vi") -> list[OrganHig
     organs = CANCER_TO_ORGANS.get(cancer_key, [])
     organ_names = ORGAN_NAMES_VI if language == "vi" else ORGAN_NAMES_EN
 
-    highlights = []
+    highlights: list[OrganHighlight] = []
     for organ in organs:
         display_name = organ_names.get(organ, organ)
-        highlights.append({
-            "name": display_name,
-            "color": "#FF3333",  # Red highlight for cancer
-            "opacity": 0.85,
-        })
+        highlights.append(
+            OrganHighlight(
+                name=display_name,
+                color="#FF3333",  # Red highlight for cancer
+                opacity=0.85,
+            )
+        )
 
     return highlights
 

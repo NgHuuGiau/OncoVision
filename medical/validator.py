@@ -16,7 +16,10 @@ from utils.file_utils import load_yaml
 
 DEFAULT_MIN_CONFIDENCE = 0.70
 
-_DEFAULT_ALLOWED_EXTENSIONS = [".jpg", ".jpeg", ".png", ".dcm", ".nii", ".nii.gz", ".mp4", ".avi", ".mov", ".mkv"]
+_DEFAULT_ALLOWED_EXTENSIONS = [
+    ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".dcm",
+    ".nii", ".nii.gz", ".mha", ".mhd", ".mp4", ".avi", ".mov", ".mkv",
+]
 
 _MODALITY_LABEL_TO_CANONICAL = {
     "Mammogram": "mammogram",
@@ -355,9 +358,26 @@ _NON_MEDICAL_COCO_CLASSES = frozenset({
 
 
 @lru_cache(maxsize=1)
+def _load_coco_guard_model_path() -> Path | None:
+    """Get COCO guard model path from config, with fallback to default."""
+    try:
+        settings = load_yaml(DEFAULT_MEDICAL_SETTINGS_PATH).get("medical", {})
+    except Exception:
+        settings = {}
+    path_str = settings.get("coco_guard_model_path")
+    if path_str:
+        path = Path(path_str)
+        if path.is_absolute():
+            return path
+        return PROJECT_ROOT / path
+    # Default fallback
+    return PROJECT_ROOT / "models" / "pretrained" / "yolo11n.pt"
+
+
+@lru_cache(maxsize=1)
 def _load_coco_guard_model() -> Any | None:
-    model_path = PROJECT_ROOT / "models" / "pretrained" / "yolo11n.pt"
-    if not model_path.is_file():
+    model_path = _load_coco_guard_model_path()
+    if model_path is None or not model_path.is_file():
         return None
     try:
         import os
@@ -369,18 +389,135 @@ def _load_coco_guard_model() -> Any | None:
         return None
 
 
+def _validate_video_frames(
+    video_path: Path,
+    expected_modality: str | None,
+    expected_target: str | None,
+    *,
+    max_frames: int = 5,
+) -> str | None:
+    """Sample frames from video and validate each as medical image.
+    
+    Samples up to max_frames frames evenly distributed across the video.
+    Returns first rejection reason found, or None if all frames pass.
+    """
+    try:
+        import cv2
+    except ImportError:
+        # OpenCV not available, skip video validation
+        return None
+    
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return "Không thể mở file video."
+    
+    try:
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total_frames <= 0:
+            return "Video không có frame hợp lệ."
+        
+        # Sample frames evenly across the video
+        frame_indices = [int(i * total_frames / (max_frames + 1)) for i in range(1, max_frames + 1)]
+        frame_indices = [idx for idx in frame_indices if idx < total_frames]
+        
+        for frame_idx in frame_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ret, frame = cap.read()
+            if not ret:
+                continue
+            
+            # Convert BGR to RGB
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            
+            # Run same validation as for images
+            arr = frame_rgb
+            if arr.size == 0 or arr.ndim != 3 or arr.shape[2] < 3:
+                return f"Frame {frame_idx}: ảnh không hợp lệ hoặc rỗng."
+            
+            r = arr[:, :, 0].astype(float)
+            g = arr[:, :, 1].astype(float)
+            b = arr[:, :, 2].astype(float)
+            channel_diff = float(np.mean([np.abs(r - g), np.abs(g - b), np.abs(r - b)]))
+            gray = np.mean(arr[:, :, :3].astype(float), axis=2)
+            mean_val = float(np.mean(gray))
+            std_val = float(np.std(gray))
+            black_ratio = float(np.sum(gray < 20)) / gray.size
+            local_var = float(np.var(gray[::10, ::10])) if gray.shape[0] > 10 and gray.shape[1] > 10 else 0.0
+
+            if std_val < 5.0 or (mean_val < 5.0 and std_val < 5.0) or (mean_val > 250.0 and std_val < 5.0):
+                return f"Frame {frame_idx}: ảnh trống hoặc đơn sắc."
+            
+            if (100 < mean_val < 150 and 30 < std_val < 70
+                    and 1000 < local_var < 5000 and 10 < channel_diff < 50 and black_ratio < 0.05):
+                return f"Frame {frame_idx}: ảnh nhiễu ngẫu nhiên."
+            
+            if channel_diff > 25.0:
+                if expected_modality in _GRAYSCALE_MODALITIES or (
+                    expected_modality is None and expected_target in _GRAYSCALE_ONLY_TARGETS
+                ):
+                    return f"Frame {frame_idx}: ảnh màu không khớp loại ảnh y khoa dạng xám."
+                mean_r, mean_g, mean_b = float(np.mean(r)), float(np.mean(g)), float(np.mean(b))
+                is_mucosa = mean_r > 60 and mean_r > mean_g * 1.15 and mean_r > mean_b * 1.15
+                is_histopathology = mean_r > mean_g * 1.05 and mean_b > mean_g * 1.05
+                if not (is_mucosa or is_histopathology):
+                    return f"Frame {frame_idx}: ảnh màu thông thường không khớp đặc trưng ảnh y khoa."
+            
+            # COCO check for this frame
+            is_grayscale_image = channel_diff <= 5.0
+            if is_grayscale_image and expected_modality in _GRAYSCALE_MODALITIES and expected_target in _GRAYSCALE_ONLY_TARGETS:
+                coco_conf_threshold = 0.70
+            else:
+                coco_conf_threshold = 0.40
+            
+            coco_model = _load_coco_guard_model()
+            if coco_model is not None:
+                try:
+                    # Save frame temporarily for COCO model
+                    import os
+                    import tempfile
+                    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                        cv2.imwrite(tmp.name, cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR))
+                        temp_path = tmp.name
+                    try:
+                        results = coco_model.predict(temp_path, conf=0.40, verbose=False)
+                        for res in results:
+                            names = getattr(res, "names", {}) or {}
+                            for box in getattr(res, "boxes", []) or []:
+                                cls_id = int(box.cls[0])
+                                label = str(names.get(cls_id, "")).lower()
+                                conf = float(box.conf[0])
+                                if label in _NON_MEDICAL_COCO_CLASSES and conf >= coco_conf_threshold:
+                                    return f"Frame {frame_idx}: phát hiện đối tượng đời thường ({label}, {conf:.0%})."
+                    finally:
+                        os.unlink(temp_path)
+                except Exception:
+                    pass
+        
+        return None
+    finally:
+        cap.release()
+
+
 def detect_non_medical_image(
     image_path: str | Path,
     *,
     expected_modality: str | None = None,
     expected_target: str | None = None,
 ) -> str | None:
-    """Trả về lý do từ chối nếu ảnh 2D rõ ràng không phải ảnh y khoa, ngược lại trả về None."""
+    """Trả về lý do từ chối nếu ảnh 2D rõ ràng không phải ảnh y khoa, ngược lại trả về None.
+    
+    For video files, samples frames at regular intervals and runs validation on each.
+    """
     source = Path(image_path)
     if not source.is_file():
         return None
     suffix = source.suffix.lower()
-    if suffix in {".dcm", ".nii", ".gz", ".mha", ".mhd", ".mp4", ".avi", ".mov", ".mkv"}:
+    
+    # Handle video files by sampling frames
+    if suffix in {".mp4", ".avi", ".mov", ".mkv"}:
+        return _validate_video_frames(source, expected_modality, expected_target)
+    
+    if suffix in {".dcm", ".nii", ".gz", ".mha", ".mhd"}:
         return None
 
     try:
@@ -420,6 +557,17 @@ def detect_non_medical_image(
         if not (is_mucosa or is_histopathology):
             return "Ảnh màu thông thường không khớp đặc trưng ảnh y khoa."
 
+    # Skip COCO check only for truly grayscale images (low channel_diff) 
+    # when user explicitly selected grayscale target/modality
+    # This avoids false positives like "clock" in brain MRI
+    is_grayscale_image = channel_diff <= 5.0
+    if is_grayscale_image and expected_modality in _GRAYSCALE_MODALITIES and expected_target in _GRAYSCALE_ONLY_TARGETS:
+        # For grayscale images with grayscale target/modality, increase COCO confidence threshold
+        # to reduce false positives (e.g., "clock" in brain MRI) while still catching obvious non-medical
+        coco_conf_threshold = 0.70
+    else:
+        coco_conf_threshold = 0.40
+
     coco_model = _load_coco_guard_model()
     if coco_model is not None:
         try:
@@ -430,7 +578,7 @@ def detect_non_medical_image(
                     cls_id = int(box.cls[0])
                     label = str(names.get(cls_id, "")).lower()
                     conf = float(box.conf[0])
-                    if label in _NON_MEDICAL_COCO_CLASSES and conf >= 0.40:
+                    if label in _NON_MEDICAL_COCO_CLASSES and conf >= coco_conf_threshold:
                         return f"Phát hiện đối tượng đời thường ({label}, {conf:.0%}), không phải ảnh y khoa."
         except Exception:
             pass
@@ -470,7 +618,8 @@ def assess_image_quality(image_path: str | Path) -> tuple[list[str], float]:
             else:
                 image = np.asarray(pixel_array)
             if np.issubdtype(image.dtype, np.integer):
-                image = np.clip(image, 0, np.iinfo(image.dtype).max)
+                info = np.iinfo(image.dtype)  # type: ignore[type-var]
+                image = np.clip(image, 0, info.max)
                 image = image.astype(np.float32)
                 image = (image - image.min()) / max(image.max() - image.min(), 1.0) * 255.0
                 image = image.astype(np.uint8)
