@@ -66,6 +66,8 @@ class MedicalImageAnalyzerConfig:
     video_sample_frames: int = 12
     # Demo mode: allows analysis without real models (returns simulated results)
     demo_mode: bool = False
+    # Allow-list: chỉ cho phép các target/modality đã validate (dict form: {target: {"modalities": [...]}})
+    allowed_models: dict[str, Any] = field(default_factory=lambda: {"brain": {"modalities": ["mri"]}})
 
     def with_model_path(self, model_path: str | Path) -> MedicalImageAnalyzerConfig:
         from dataclasses import replace

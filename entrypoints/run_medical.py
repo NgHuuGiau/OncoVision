@@ -130,9 +130,12 @@ def main() -> int:
             if not args.patient_code:
                 print("--patient-code là bắt buộc khi dùng --image.")
                 return 2
+            if not args.target:
+                print("--target là bắt buộc. Ví dụ: --target brain --modality mri")
+                return 2
             image_path = args.image
             patient_code = args.patient_code
-            target_key = args.target or "brain"
+            target_key = args.target
             modality = args.modality
         try:
             result = analyzer.analyze_image(

@@ -7,6 +7,10 @@
   # yolo_model_path: models/pretrained/brain_detector.pt  # Đã bỏ, dùng catalog models
   volume_model_path: models/pretrained/brain_volume_model.pt2
   volume_manifest_path: models/pretrained/brain_volume_model.json
+  # COCO guard model for non-medical image detection (YOLO)
+  # If not set, defaults to models/pretrained/yolo11n.pt
+  # If file missing and not in demo_mode, non-medical detection will be skipped (fail-closed)
+  coco_guard_model_path: models/pretrained/yolo11n.pt
   # Chỉ trỏ tới báo cáo đã được đơn vị lâm sàng độc lập phê duyệt và khớp hash model.
   clinical_validation_report:
   max_volume_voxels: 256000000
@@ -109,4 +113,29 @@
     enable_mc_dropout: false
     mc_dropout_samples: 20
     enable_advanced_preprocessing: false
+
+  # Allow-list: nhóm/mđt được phép phân tích. Mở rộng dần khi từng nhóm đã được validate model.
+  allowed_models:
+    brain:
+      modalities: ["mri", "ct"]
+    breast:
+      modalities: ["mammogram", "ultrasound", "mri"]
+    liver:
+      modalities: ["ct", "mri", "pet_ct"]
+    lung:
+      modalities: ["ct", "xray"]
+    prostate:
+      modalities: ["mri", "ultrasound"]
+    stomach:
+      modalities: ["ct", "endoscopy"]
+    cervical:
+      modalities: ["colposcopy", "ct"]
+    kidney:
+      modalities: ["ct", "mri", "ultrasound"]
+    pancreas:
+      modalities: ["ct", "mri"]
+    colorectal:
+      modalities: ["ct", "endoscopy"]
+    thyroid:
+      modalities: ["ultrasound", "ct", "mri"]
 

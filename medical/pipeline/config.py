@@ -91,6 +91,7 @@ def build_default_medical_analyzer_config() -> MedicalImageAnalyzerConfig:
         enable_advanced_preprocessing=bool(advanced.get("enable_advanced_preprocessing", False)),
         video_sample_frames=int(settings.get("video_sample_frames", 12)),
         demo_mode=bool(settings.get("demo_mode", False)),
+        allowed_models=settings.get("allowed_models", {"brain": {"modalities": ["mri"]}}) if isinstance(settings.get("allowed_models", {"brain": {"modalities": ["mri"]}}), dict) else {"brain": {"modalities": ["mri"]}},
     )
 
 
