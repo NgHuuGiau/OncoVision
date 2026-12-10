@@ -100,5 +100,6 @@ def build_voice_worker_class(
 
         def stop(self):
             self.is_running = False
+            self.wait(3000)  # Đợi thread kết thúc (tối đa 3s) trước khi trả về
 
     return VoiceWorker

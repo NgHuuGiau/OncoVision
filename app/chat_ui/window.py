@@ -6,7 +6,7 @@ import random
 import sys
 import time
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.chat_ui.desktop_auth import (
     authenticate_desktop_user,
@@ -38,48 +38,25 @@ try:
 except ImportError:
     np = None  # type: ignore[assignment]
 
+from PySide6.QtCore import QAbstractAnimation
+
 if TYPE_CHECKING:
     from PySide6.QtCore import (
-        QAbstractAnimation,
-        QEasingCurve,
         QPoint,
         QPropertyAnimation,
-        QSize,
-        Qt,
-        QTimer,
         QVariantAnimation,
-        QThread,
-        Signal,
     )
     from PySide6.QtGui import (
         QColor,
-        QKeySequence,
         QPixmap,
-        QShortcut,
     )
     from PySide6.QtWidgets import (
-        QApplication,
-        QComboBox,
-        QDialog,
-        QFrame,
-        QGraphicsDropShadowEffect,
         QGraphicsOpacityEffect,
-        QHBoxLayout,
         QLabel,
-        QLineEdit,
-        QListWidget,
-        QListWidgetItem,
-        QMainWindow,
-        QMessageBox,
         QPushButton,
         QScrollArea,
-        QSizePolicy,
-        QSpacerItem,
-        QStackedWidget,
-        QSystemTrayIcon,
-        QVBoxLayout,
-        QWidget,
     )
+
     from app.chat_ui.widgets import ChatBubble, MessageInput, RecordingPanel
     from app.web_auth import WebUser
 
@@ -101,7 +78,7 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
         from PySide6.QtGui import (
             QColor,
             QKeySequence,
-            QPixmap,
+            QPixmap,  # noqa: F401 — used only in type hints at runtime
             QShortcut,
         )
         from PySide6.QtSvg import QSvgRenderer  # noqa: F401
@@ -334,19 +311,19 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
             self.scroll_area: Any = None
             self.messages_host: Any = None
             self.messages_layout: Any = None
-            self.message_input: "MessageInput" = None  # type: ignore[assignment]
-            self.plus_button: "QPushButton" = None  # type: ignore[assignment]
-            self.micro_button: "QPushButton" = None  # type: ignore[assignment]
-            self.send_button: "QPushButton" = None  # type: ignore[assignment]
+            self.message_input: MessageInput = None  # type: ignore[assignment]
+            self.plus_button: QPushButton = None  # type: ignore[assignment]
+            self.micro_button: QPushButton = None  # type: ignore[assignment]
+            self.send_button: QPushButton = None  # type: ignore[assignment]
             self.disclaimer_label: Any = None
             self.medical_status_label: Any = None
-            self.recording_panel: "RecordingPanel" = None  # type: ignore[assignment]
+            self.recording_panel: RecordingPanel = None  # type: ignore[assignment]
             self.composer: Any = None
-            self.image_preview_area: "QScrollArea" = None  # type: ignore[assignment]
+            self.image_preview_area: QScrollArea = None  # type: ignore[assignment]
             self.image_preview_host: Any = None
             self.image_preview_layout: Any = None
             self.message_input_row: Any = None
-            self.pulse_anim: "QVariantAnimation" = None  # type: ignore[assignment]
+            self.pulse_anim: QVariantAnimation = None  # type: ignore[assignment]
             self.tray_icon: Any = None
             self.sidebar_shortcut: Any = None
             self.new_chat_shortcut: Any = None
@@ -1283,7 +1260,7 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
     from app.chat_ui.desktop_auth import (
         change_desktop_credentials,
     )
-    from app.web_auth import WebAuthDatabase, WebUser
+    from app.web_auth import WebAuthDatabase
 
     def _run_desktop_login() -> WebUser | None:
         """Hộp thoại đăng nhập desktop dùng chung DB web. None = hủy/thất bại."""

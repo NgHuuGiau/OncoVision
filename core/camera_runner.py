@@ -124,6 +124,8 @@ class CameraStream:
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self.capture.isOpened():
+            self.capture.release()
+            self.capture = None
             raise RuntimeError("Không mở được camera.")
         self.consecutive_read_failures = 0
         self.last_error_message = ""
@@ -163,7 +165,14 @@ class CameraStream:
         if self.capture_thread is None:
             return
         self.capture_stop_event.set()
-        self.capture_thread.join(timeout=1.0)
+        # Đợi worker dừng (tối đa 1s). Nếu worker bị kẹt ở capture.read() lâu hơn,
+        # không xóa capture_thread — tránh rò thread và tránh release() chạy song song với read().
+        if self.capture_thread.is_alive():
+            self.capture_thread.join(timeout=1.0)
+        if self.capture_thread.is_alive():
+            # Vẫn còn sống: giữ cờ stop, không clear, không gán None để lần sau có thể join tiếp.
+            self.last_status_message = "Camera worker chưa dừng hoàn toàn."
+            return
         self.capture_thread = None
         self.capture_stop_event.clear()
         self.capture_ready_event.clear()
