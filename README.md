@@ -95,7 +95,7 @@ OncoVision/
 ├── static/           # CSS/JS cho web
 ├── templates/        # Jinja2 templates
 ├── config/           # YAML, Alembic, ruff
-├── tests/            # 440 unit and integration tests
+├── tests/            # 466 unit and integration tests
 └── utils/            # Helper: console, terminal UI, file, camera
 ```
 
@@ -126,8 +126,8 @@ python entrypoints/run_doctor.py --skip-camera-check
 
 ### CLI suy luận ảnh y khoa
 ```powershell
-# Phân tích 1 ảnh não
-python entrypoints/run_medical.py analyze --image path/to/ảnh.jpg --patient-code BN001
+# Phân tích 1 ảnh não (bắt buộc --target)
+python entrypoints/run_medical.py analyze --image path/to/ảnh.jpg --patient-code BN001 --target brain --modality mri
 
 # Validate & split dataset (không rò rỉ bệnh nhân)
 python entrypoints/run_medical.py validate-dataset --csv dataset.csv
@@ -144,15 +144,15 @@ python entrypoints/run_medical.py plan-validation --sensitivity 0.90 --specifici
 | Modality Classifier | ✅ ResNet18, 6 loại MedNIST, **99.93% acc** |
 | 11 Classifier ung thư | ✅ 14 classifier cho 11 nhóm |
 | 16 Detector ung thư | ✅ 15/16 hoạt động (thyroid INVALID — tự bỏ qua) |
-| Volume 3D | ⏳ Runtime sẵn sàng, fallback 3 cấp; **chưa có model 3D huấn luyện sẵn** |
-| Catalog 11 nhóm | ✅ 11/11 runtime_ready |
+| Volume 3D | ⚠️ Manifest + checkpoint đã đặt, loader hỗ trợ U-Net 3D; kết quả cần bác sĩ xác nhận |
+| Catalog 11 nhóm | ✅ 11/11 có model file; chỉ **brain/MRI** được phép inference mặc định (allow-list), các nhóm còn lại mở dần khi validate xong |
 | Model manifests | ✅ 31 manifests |
 | Web UI (FastAPI) | ✅ `python entrypoints/web_app.py` |
 | Desktop (QtWebEngine) | ✅ `python entrypoints/run_chat.py` |
 | Desktop EXE | ✅ `python scripts/setup_build.py build_exe` |
-| Test suite | ✅ **440 tests** |
+| Test suite | ✅ **466 tests** |
 
-> **Lưu ý**: 11/11 nhóm ung thư inference thành công. Volume 3D cần re-export với PyTorch tương thích. Kết quả chỉ hỗ trợ sàng lọc, chưa có kiểm định lâm sàng độc lập.
+> **Lưu ý**: Mặc định chỉ nhóm **brain/MRI** được phép phân tích (allow-list trong `config/medical_settings.yaml`). Các nhóm ung thư còn lại mở dần khi model đã được validate. Volume 3D đã có manifest + checkpoint, loader hỗ trợ U-Net 3D, kết quả chỉ hỗ trợ sàng lọc, chưa có kiểm định lâm sàng độc lập.
 
 ## Medical Pipeline
 
