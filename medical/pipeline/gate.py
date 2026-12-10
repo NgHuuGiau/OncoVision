@@ -8,7 +8,10 @@ def check_allowed(allowed, target_key, modality):
     if target not in allowed:
         raise TargetNotAllowedError(
             f"Nhóm '{target}' chưa được hỗ trợ. Hiện chỉ hỗ trợ: {', '.join(allowed)}.")
-    mods = [str(m).lower() for m in allowed[target]["modalities"]]
+    # Config có thể là {"modalities": [...]} hoặc trực tiếp list modalities.
+    entry = allowed[target]
+    modalities = entry.get("modalities", []) if isinstance(entry, dict) else entry
+    mods = [str(m).lower() for m in modalities]
     mod = (modality or "").strip().lower()
     if mod and mod not in mods:
         raise TargetNotAllowedError(

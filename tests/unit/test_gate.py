@@ -32,3 +32,10 @@ def test_allows_brain_mri_any_case():
 
 def test_allows_empty_modality():
     check_allowed(ALLOWED, "brain", "")
+
+
+def test_accepts_plain_list_modality_format():
+    """Config dạng {target: [modalities]} cũng phải hoạt động."""
+    check_allowed({"brain": ["mri"]}, "brain", "mri")
+    with pytest.raises(TargetNotAllowedError, match="CT chưa được hỗ trợ"):
+        check_allowed({"brain": ["mri"]}, "brain", "ct")
