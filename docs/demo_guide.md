@@ -25,17 +25,17 @@ Nếu chưa có `.env`, tạo theo [hướng dẫn Docker](docker_deployment.md#
 ### Truy cập và đăng nhập
 
 1. Mở `http://localhost:8000`, `http://127.0.0.1:8000` hoặc `http://oncovision.local:8000` (cần dòng `127.0.0.1 oncovision.local` trong file hosts).
-2. Đăng nhập bằng một trong 3 tài khoản demo (chỉ tồn tại trong volume Docker local, không kèm trong source):
+2. Không có tài khoản demo mặc định trong source hay trong volume mới. Tạo admin đầu tiên bằng CLI (mật khẩu do bạn nhập, tối thiểu 12 ký tự), theo [hướng dẫn Docker](docker_deployment.md#tạo-admin-đầu-tiên):
 
-| Vai trò | Tài khoản | Mật khẩu | Ghi chú |
-|---|---|---|---|
-| **admin** | `admin` | `OncoVision2026` | Toàn quyền; quản lý user tại `/admin/users` |
-| **clinician** | `clinician` | `OncoVision2026` | Phân tích, rà soát ca |
-| **viewer** | `viewer` | `OncoVision2026` | Chỉ xem kết quả đã duyệt |
+   ```powershell
+   $adminUsername = Read-Host "Tên đăng nhập quản trị"
+   $adminEmail = Read-Host "Email quản trị"
+   docker compose --env-file .env -f deploy/docker-compose.yml run --rm --no-deps onkovision python -m app.web_auth create-admin --username $adminUsername --email $adminEmail
+   ```
 
-> **Cảnh báo:** đây là mật khẩu demo cho môi trường local. Đổi ngay trước khi triển khai thật (đăng nhập → đổi thông tin đăng nhập, hoặc tạo tài khoản mới qua `/admin/users`). Không dùng ở production.
+   Nếu bật `ONCOVISION_ALLOW_DEFAULT_ADMIN=1` (chỉ dùng cho local), hệ thống có thể tạo tài khoản admin mặc định với mật khẩu tạm `adminadminad` và bắt buộc đổi khi đăng nhập lần đầu. Không bật biến này ở production.
 
-3. Nếu volume dữ liệu đã bị xóa (`down -v`), tạo admin đầu tiên theo [hướng dẫn Docker](docker_deployment.md#tạo-admin-đầu-tiên), rồi tạo `clinician`/`viewer` tại `/admin/users`.
+3. Sau khi đăng nhập, tạo thêm `clinician`/`viewer` tại trang `/admin/users`.
 
 ### Các trang chính
 
@@ -72,7 +72,7 @@ Khi không chọn nhóm ung thư, hệ thống thử tự xác định từ tên
 ### Qua CLI
 
 ```bash
-python entrypoints/run_medical.py analyze --image path/to/image.jpg --target brain
+python entrypoints/run_medical.py analyze --image path/to/image.jpg --patient-code BN001 --target brain --modality mri
 ```
 
 ### Qua API
@@ -94,7 +94,7 @@ python entrypoints/run_chat.py
 python entrypoints/run_smoke.py
 
 # Health check toàn hệ thống
-python entrypoints/run_doctor.py
+python entrypoints/run_doctor.py --skip-camera-check
 
 # Health endpoint của web app trong Docker
 docker compose --env-file .env -f deploy/docker-compose.yml exec -T onkovision curl -f http://localhost:8000/healthz

@@ -21,7 +21,8 @@ Output nằm trong `build/` (tên thư mục phụ thuộc Python/cx_Freeze), g�
 ## Chạy & kiểm tra EXE
 
 ```powershell
-.\build\exe.win-amd64-3.13\OncoVision.exe
+# Thay <python-version> bằng phiên bản Python đã dùng để build (ví dụ 3.12 hoặc 3.13)
+.\build\exe.win-amd64-<python-version>\OncoVision.exe
 ```
 
 - Khởi động, đăng nhập bằng tài khoản admin tạo trong bản build, kiểm tra database/output trong thư mục riêng của bản build.

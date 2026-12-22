@@ -12,6 +12,9 @@ CT, MRI, PET/CT, X-quang, siêu âm, mammogram, nội soi và EUS.
 | NIfTI | `.nii`, `.nii.gz` | Ảnh não/3D |
 | JPEG | `.jpg`, `.jpeg` | Ảnh dạng JPEG |
 | PNG | `.png` | Ảnh dạng PNG |
+| BMP/WebP/TIFF | `.bmp`, `.webp`, `.tif`, `.tiff` | Tùy module xử lý |
+| MHA/MHD | `.mha`, `.mhd` | Volume y khoa |
+| Video | `.mp4`, `.avi`, `.mov`, `.mkv` | Phân tích video (pipeline video) |
 
 Giới hạn upload qua web API: tối đa 200MB (xem [api.md](api.md)); giao diện tải phim hiển thị giới hạn 50MB cho ảnh.
 
@@ -21,14 +24,14 @@ Giới hạn upload qua web API: tối đa 200MB (xem [api.md](api.md)); giao di
 |---|---|---|
 | Ung thư não | brain | MRI, CT |
 | Ung thư phổi | lung | CT, X-quang |
-| Ung thư vú | breast | Mammogram, Siêu âm |
-| Ung thư dạ dày | stomach | Nội soi, CT |
-| Ung thư đại trực tràng | colorectal | CT, MRI, Nội soi |
-| Ung thư tuyến tiền liệt | prostate | MRI, CT |
-| Ung thư cổ tử cung | cervical | Nội soi, Siêu âm |
-| Ung thư thận | kidney | CT, MRI |
+| Ung thư vú | breast | Mammogram, Siêu âm, MRI |
+| Ung thư dạ dày | stomach | CT, Nội soi |
+| Ung thư đại trực tràng | colorectal | CT, Nội soi |
+| Ung thư tuyến tiền liệt | prostate | MRI, Siêu âm |
+| Ung thư cổ tử cung | cervical | Colposcopy, CT |
+| Ung thư thận | kidney | CT, MRI, Siêu âm |
 | Ung thư tụy | pancreas | CT, MRI |
-| Ung thư tuyến giáp | thyroid | Siêu âm |
+| Ung thư tuyến giáp | thyroid | Siêu âm, CT, MRI |
 | Ung thư gan | liver | CT, MRI, PET/CT |
 
 Đây là danh mục taxonomy được hỗ trợ về mặt phần mềm; không có nghĩa mọi nhóm đều có model sẵn sàng phân tích trên máy.

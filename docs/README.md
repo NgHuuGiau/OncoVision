@@ -16,6 +16,8 @@ OncoVision là phần mềm nghiên cứu/demo hỗ trợ tiếp nhận, kiểm 
 | [Build](BUILD_GUIDE.md) | Đóng gói desktop EXE |
 | [Hình ảnh y khoa](medical_imaging_guide.md) | Định dạng ảnh và nhóm ung thư hỗ trợ |
 | [Kiểm định lâm sàng](clinical_validation_guide.md) | Nguyên tắc đánh giá độc lập |
+| [Chất lượng model](model_quality_audit.md) | Kết quả đo model trên dữ liệu thử nghiệm (mức dataset) |
+| [Lộ trình nghiên cứu](research_roadmap.md) | Hiện trạng và hướng xử lý cho từng nhóm ung thư |
 
 ## Tài liệu lịch sử
 

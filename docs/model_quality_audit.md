@@ -1,7 +1,11 @@
-# Bao cao kiem dinh chat luong model (2026-12-18)
+# Báo cáo kiểm định chất lượng model (ảnh chụp 2026-12-18)
 
-Phuong phap: doi chieu SHA256 voi catalog local, nap that bang loader du an (khong dung demo probe),
-du doan thu tren anh E:/data cua tung nhom. Muc chua do duoc de nguyen 'xu ly sau'.
+Phương pháp: đối chiếu SHA256 với catalog local, nạp thật bằng loader dự án (không dùng demo probe),
+dự đoán thử trên ảnh E:/data của từng nhóm. Mục chưa đo được để nguyên 'xử lý sau'.
+
+> **Lưu ý về bảng dưới:** đây là ảnh chụp ngày 18/12 khi `E:/data` chưa được kết nối. Các dòng
+> “KHÔNG CÓ DỮ LIỆU E:/data” chỉ đúng ở thời điểm đó. Kết quả exhaustive ngày 20/12 và lần chạy lại
+> trên dữ liệu đã làm sạch nằm ở các mục cuối tài liệu.
 
 | Slot | Ket luan | Bang chung |
 |---|---|---|
@@ -127,3 +131,23 @@ detector não pass; doctor ghi nhận 11 file local bị bỏ qua (đúng kỳ v
 Chạy lại exhaustive toàn bộ 11.000 ảnh `E:/data` ngày 2026-12-22: 25/25 slot chạy xong, kết quả trùng khớp vòng 20/12;
 khác biệt duy nhất là `prostate/mri/classifier` hết NaN (`mean_conf` 0.982, phân bố `yes` 429 / `no` 91) nhờ
 FP32 fallback, và 10 slot đã gỡ catalog báo `NO_CATALOG_ENTRY` (không còn được nạp khi chạy hệ thống).
+
+## Chạy lại trên E:/data đã làm sạch (2026-12-23)
+
+Mask và ảnh trùng đã được tách sang `E:/data_quarantine` (không xóa), `E:/data` còn 9.272 file.
+Chạy lại **18 classifier + 17 detector**, 0 lỗi runtime, 0 NaN. Accuracy là mức dataset, không tách bệnh nhân.
+
+| Slot | Kết quả trên bộ đã dọn |
+|---|---|
+| brain/classifier (YOLO-cls) | acc 0.983 (995 ảnh); split Te 0.958 |
+| brain/mri/classifier | acc 0.905; split Te 0.875 |
+| breast/ultrasound/classifier | acc 0.950 (484 ảnh gốc) |
+| kidney/ct/classifier | Normal vs Tumor 0.965; gộp 4 lớp thành nhị phân 0.842 |
+| liver/ct/classifier | nhị phân No/Yes 0.532 |
+| lung/ct/classifier | acc 0.754 trên 825 ảnh JPG có nhãn |
+| breast/ultrasound/detector | top-label đúng 0.810 |
+| brain/mri/detector | top-label đúng 0.936 (3 lớp, không có no_tumor) |
+| kidney/ct/detector | top-label đúng 0.427 |
+| pancreas, stomach, thyroid, prostate, cervical colposcopy | vẫn sụp nhãn hoặc lệch modality như bảng 20/12 |
+
+`pytest` hiện tại: **560 passed** (2 warning, 20 subtests). Ruff và mypy sạch.

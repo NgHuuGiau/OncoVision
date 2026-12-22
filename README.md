@@ -21,7 +21,7 @@ Web UI truy cập từ trình duyệt chỉ được phục vụ bằng **Docker
 - Windows 10/11
 - Docker Desktop ở chế độ Linux containers (Windows) hoặc Docker Engine + Compose plugin (Linux)
 - Python 3.10–3.13 (khuyến nghị 3.12) chỉ cần cho kiểm thử, phát triển, desktop hoặc CLI; không cần Python host để chạy Web server Docker
-- GPU NVIDIA có thể hiện diện, nhưng lock hiện cài PyTorch CPU-only (`2.15.0+cpu`); CUDA chưa được khóa hoặc xác minh
+- GPU NVIDIA có thể hiện diện, nhưng lock không khóa CUDA: `uv.lock` dùng `torch 2.8.0` / `torchvision 0.23.0` từ PyPI; CI và tài liệu chỉ xác nhận đường chạy CPU.
 - Các file trong `requirements/` là **dependency phần mềm**, không phải model/checkpoint. Cài dependency có thể tải package từ package index; không tải trọng số model.
 
 ### Cài đặt công cụ Python (tùy chọn; không cần cho Web server Docker)

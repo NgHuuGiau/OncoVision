@@ -88,10 +88,9 @@ OncoVision/
 ├── utils/            # Common utilities
 ├── scripts/          # Automation scripts
 ├── tests/            # Test suite
-├── config/           # Configuration files
+├── config/           # Configuration files (gồm alembic/ cho migration)
 ├── models/           # Catalog/hướng dẫn; checkpoint và catalog private chỉ local
 ├── docs/             # Documentation
-├── alembic/          # Database migrations
 └── entrypoints/web_app.py  # Web app entry point
 ```
 
@@ -104,7 +103,7 @@ CancerScreeningTarget(
     label="Tên ung thư",
     description="Mô tả",
     modalities=("CT", "MRI"),
-    model_ready=False,
+    notes="Ghi chú về checkpoint/modality thực tế",
 )
 ```
 
@@ -127,7 +126,7 @@ Làm theo [hướng dẫn Docker](docs/docker_deployment.md) để cấu hình `
 
 ### CLI Medical Analysis
 ```bash
-python entrypoints/run_medical.py analyze --image path/to/image.jpg --target brain
+python entrypoints/run_medical.py analyze --image path/to/image.jpg --patient-code BN001 --target brain --modality mri
 ```
 
 ### Menu
@@ -146,4 +145,4 @@ Khi báo cáo lỗi, hãy cung cấp:
 
 ## License
 
-Bằng phép MIT. Xem `LICENSE` để biết chi tiết.
+Theo giấy phép MIT. Xem `LICENSE` để biết chi tiết.
