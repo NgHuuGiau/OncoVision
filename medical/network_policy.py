@@ -1,4 +1,4 @@
-"""Chỉ dùng checkpoint local ngoài script tải YOLO11 tường minh."""
+"""Chặn tải trọng số model; chỉ dùng checkpoint được cung cấp cục bộ."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def resolve_pretrained(requested: bool, *, context: str = "backbone") -> bool:
     ngẫu nhiên (không phù hợp cho suy luận; cần cung cấp checkpoint local).
 
     Nếu đặt ONCOVISION_REQUIRE_PRETRAINED=1 (dành cho serving/production), thay
-    vì hạ thầy lang sẽ raise RuntimeError để fail-loud, tránh degrade thầy lang.
+    vì âm thầm tiếp tục với trọng số ngẫu nhiên, hàm sẽ raise RuntimeError.
     """
     if not requested:
         return False

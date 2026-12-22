@@ -11,6 +11,10 @@ _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
+from utils.env_loader import load_dotenv_file
+
+load_dotenv_file()
+
 from app.chat_ui.paths import PROJECT_ROOT, get_chat_capture_dir
 from core.hardware_info import detect_hardware
 from core.model_catalog import YOLO11_MODELS_ASC

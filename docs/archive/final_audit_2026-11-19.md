@@ -1,5 +1,7 @@
 # Báo cáo kiểm tra cuối cùng — OncoVision
 
+> **Báo cáo snapshot 2026-11-19, đã lỗi thời.** Số test, số model, readiness, dung lượng và kết luận “sẵn sàng demo” bên dưới không phải trạng thái hiện tại. Tham khảo `README.md`, `docs/testing.md` và `models/model_catalog.json`.
+
 **Ngày:** 2026-11-19  
 **Mục đích:** Đánh giá tổng quan toàn bộ dự án sau khi dọn dẹp và train detector mới.
 

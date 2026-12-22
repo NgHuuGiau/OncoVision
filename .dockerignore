@@ -13,6 +13,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
+coverage.xml
 htmlcov/
 build/
 dist/
@@ -30,6 +31,41 @@ data/
 models/pretrained/
 models/trained/
 models/exported/
+models/backup/
+models/candidates/
+models/model_catalog.local.json
+models/model_catalog.private.json
+models/model_catalog*.bak*
+models/model_catalog*.backup*
+models/*.pt
+models/*.pth
+models/*.pt2
+models/*.onnx
+models/*.bin
+models/*.safetensors
+models/*.ckpt
+models/**/*.pt
+models/**/*.pth
+models/**/*.pt2
+models/**/*.onnx
+models/**/*.bin
+models/**/*.safetensors
+models/**/*.ckpt
+models/**/*.ts
+models/**/*.torchscript
+models/**/*.weights
+models/**/*.h5
+models/**/*.hdf5
+models/**/*.keras
+models/**/*.tflite
+models/**/*.engine
+models/**/*.model
+models/**/*.pkl
+models/**/*.zip
+models/**/*.rar
+models/**/*.7z
+models/**/*.tar
+models/**/*.tar.gz
 
 # Máy host / IDE
 .idea/
@@ -82,7 +118,6 @@ launcher.py
 commit_msg_*.txt
 cleanup_main.ps1
 collect_out.txt
-cleanup_main.ps1
 deploy_production.ps1
 create_admin_auto.py
 check_admin.py

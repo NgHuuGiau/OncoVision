@@ -1,0 +1,4 @@
+{$ONCOVISION_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy onkovision:8000
+}

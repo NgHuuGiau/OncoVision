@@ -1,5 +1,7 @@
 # Giải Pháp Xử Lý 8 Vấn Đề Dự Án OncoVision
 
+> **Tài liệu lưu trữ — không chạy các lệnh trong file này.** Kế hoạch, số liệu model, mô tả CI/clinical validation và mọi ví dụ tải model bên dưới đã lỗi thời hoặc chưa được xác minh; chức năng tải checkpoint trong source hiện bị vô hiệu hóa. Dùng `README.md`, `docs/README.md`, `docs/testing.md` và catalog hiện hành để biết quy trình được hỗ trợ.
+
 ## Tổng Quan Sau Khi Khảo Sát
 
 Sau khi khảo sát chi tiết codebase, phát hiện **3/8 vấn đề đã được xử lý một phần hoặc hoàn toàn**:

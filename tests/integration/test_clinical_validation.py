@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import base64
 import csv
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from medical.clinical_validation import (
     build_independent_validation_report,
+    clinical_approval_payload,
     clinical_validation_status,
     plan_binary_validation_sample_size,
 )
@@ -64,10 +71,33 @@ class ClinicalValidationTests(unittest.TestCase):
             report["sample_size_justification"] = "Prospective power calculation"
             report["site_count"] = 2
             report_path.write_text(json.dumps(report), encoding="utf-8")
-            self.assertTrue(clinical_validation_status(report_path, model)[0])
+            ready, message = clinical_validation_status(report_path, model)
+            self.assertFalse(ready)
+            self.assertIn("chữ ký", message)
 
-            model.write_bytes(b"model-b")
-            self.assertFalse(clinical_validation_status(report_path, model)[0])
+            private_key = Ed25519PrivateKey.generate()
+            public_key = private_key.public_key().public_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            ).decode("ascii")
+            report["approval_signature"] = base64.b64encode(private_key.sign(clinical_approval_payload(report))).decode(
+                "ascii"
+            )
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            with patch.dict(os.environ, {"ONCOVISION_CLINICAL_APPROVAL_PUBLIC_KEY": public_key}):
+                self.assertTrue(clinical_validation_status(report_path, model)[0])
+
+                report["dataset_provenance"] = "tampered after approval"
+                report_path.write_text(json.dumps(report), encoding="utf-8")
+                self.assertFalse(clinical_validation_status(report_path, model)[0])
+
+                report["dataset_provenance"] = "External hospital registry"
+                report["approval_signature"] = base64.b64encode(
+                    private_key.sign(clinical_approval_payload(report))
+                ).decode("ascii")
+                report_path.write_text(json.dumps(report), encoding="utf-8")
+                model.write_bytes(b"model-b")
+                self.assertFalse(clinical_validation_status(report_path, model)[0])
 
     def test_duplicate_patient_is_rejected(self) -> None:
         with TemporaryDirectory() as temp_dir:

@@ -51,6 +51,12 @@ runs/
 models/pretrained/**
 models/trained/**
 models/exported/**
+models/backup/**
+models/candidates/**
+models/model_catalog.local.json
+models/model_catalog.private.json
+models/model_catalog*.bak*
+models/model_catalog*.backup*
 !models/**/.gitkeep
 
 # Model binaries và artifact training (không commit)
@@ -58,6 +64,28 @@ models/exported/**
 *checkpoint*.pt
 *manifest.json
 output/medical/
+
+# Model/checkpoint formats and archives: keep user-supplied artifacts local.
+models/**/*.pth
+models/**/*.pt2
+models/**/*.onnx
+models/**/*.ts
+models/**/*.torchscript
+models/**/*.safetensors
+models/**/*.ckpt
+models/**/*.weights
+models/**/*.h5
+models/**/*.hdf5
+models/**/*.keras
+models/**/*.tflite
+models/**/*.engine
+models/**/*.model
+models/**/*.pkl
+models/**/*.zip
+models/**/*.rar
+models/**/*.7z
+models/**/*.tar
+models/**/*.tar.gz
 
 # Jupyter notebooks
 *.ipynb
@@ -110,7 +138,7 @@ data/datasets/
 # Coverage XML reports
 coverage.xml
 
-# Model backup binaries (kh�ng commit file l?n)
+# Model backup binaries (kh�ng commit file l?n)
 models/backup/**/*.pth
 models/backup/**/*.pt2
 models/backup/**/*.pt
@@ -123,7 +151,6 @@ alembic/
 
 # Config files (local only)
 config/settings.py
-pyproject.toml
 
 # Build scripts
 scripts/*.py

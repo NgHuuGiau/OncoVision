@@ -3,12 +3,20 @@ from __future__ import annotations
 """Upload & analyze routes: api/upload, api/analyze."""
 
 import json
+import shutil
+import tempfile
 import time
 import uuid
+from dataclasses import asdict
+from io import BytesIO
 from pathlib import Path
 
 from fastapi import Form, HTTPException, Request
+from PIL import Image, UnidentifiedImageError
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
+from starlette.responses import FileResponse
 
 from app.chat_ui.models import ChatMessage
 from entrypoints.web.exceptions import (
@@ -39,8 +47,38 @@ from medical.cancer_model_registry import target_model_paths
 from medical.chat_service import MedicalChatResponse
 from medical.compliance import get_audit_trail
 from medical.exceptions import TargetNotAllowedError
+from medical.kidney_ct_research import (
+    load_kidney_ct_research_model,
+    predict_kidney_ct_slice,
+)
+from medical.lung_ct_research import load_lung_ct_research_model, predict_lung_ct_slice
+from medical.lung_ct_3d_research import (
+    MAX_PATCH_BYTES as MAX_LUNG_CT_3D_PATCH_BYTES,
+    MAX_PATCH_VOXELS as MAX_LUNG_CT_3D_PATCH_VOXELS,
+    load_lung_ct_3d_research_model,
+    predict_lung_ct_nodule_patch,
+    validate_lung_ct_nodule_patch,
+)
 from medical.pipeline import build_default_medical_analyzer_config
 from medical.pipeline.gate import check_allowed
+from medical.prostate_provicnet_research import (
+    MAX_VOLUME_VOXELS as PROVICNET_MAX_VOLUME_VOXELS,
+)
+from medical.prostate_provicnet_research import (
+    predict_provicnet,
+    validate_provicnet_mri_inputs,
+    validate_provicnet_trus_inputs,
+)
+from medical.renal_net_research import (
+    predict_renal_net_mri,
+    validate_renal_net_mri_volume,
+)
+
+MAX_RESEARCH_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_RESEARCH_IMAGE_PIXELS = 40_000_000
+MAX_RESEARCH_VOLUME_BYTES = 512 * 1024 * 1024
+MAX_RESEARCH_VOLUME_VOXELS = 64_000_000
+MAX_PROVICNET_UPLOAD_BYTES = 512 * 1024 * 1024
 
 
 def register_upload_analyze_routes(app):
@@ -271,3 +309,417 @@ def register_upload_analyze_routes(app):
             "metadata": metadata,
             "metadata_json": response.metadata_json,
         }
+
+    @app.post("/api/research/kidney-ct", dependencies=[STAFF_REQUIRED])
+    async def research_kidney_ct(request: Request):
+        """Run the quarantined kidney CT checkpoint outside clinical inference."""
+        raw_length = request.headers.get("content-length")
+        if raw_length is None:
+            raise HTTPException(status_code=411, detail="Cần Content-Length để giới hạn dung lượng tải lên.")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length không hợp lệ.") from exc
+        if content_length > MAX_RESEARCH_IMAGE_BYTES + MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh nghiên cứu vượt quá 20 MB.")
+
+        form = await request.form(max_files=1, max_fields=1)
+        try:
+            uploaded = form.get("file")
+            if not isinstance(uploaded, UploadFile) or not uploaded.filename:
+                raise HTTPException(status_code=400, detail="Cần gửi một ảnh CT lát cắt 2D trong trường `file`.")
+            payload = await uploaded.read(MAX_RESEARCH_IMAGE_BYTES + 1)
+            if len(payload) > MAX_RESEARCH_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="Ảnh nghiên cứu vượt quá 20 MB.")
+            try:
+                with Image.open(BytesIO(payload)) as decoded:
+                    if decoded.format not in {"JPEG", "PNG", "BMP", "WEBP", "TIFF"}:
+                        raise HTTPException(status_code=400, detail="Chỉ nhận ảnh JPEG, PNG, BMP, WebP hoặc TIFF.")
+                    if getattr(decoded, "n_frames", 1) != 1:
+                        raise HTTPException(status_code=400, detail="Chỉ nhận ảnh đơn khung 2D, không nhận ảnh động hoặc TIFF nhiều trang.")
+                    if decoded.width * decoded.height > MAX_RESEARCH_IMAGE_PIXELS:
+                        raise HTTPException(status_code=413, detail="Ảnh vượt giới hạn 40 megapixel.")
+                    decoded.load()
+                    image = decoded.copy()
+            except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise HTTPException(status_code=400, detail="Tệp không phải ảnh 2D hợp lệ; DICOM và volume không được hỗ trợ ở endpoint này.") from exc
+        finally:
+            await form.close()
+
+        if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="Hệ thống đang xử lý một yêu cầu khác. Vui lòng thử lại sau.")
+        try:
+            model = getattr(request.app.state, "kidney_ct_research_model", None)
+            if model is None:
+                try:
+                    model = await run_in_threadpool(load_kidney_ct_research_model)
+                except Exception as exc:
+                    logger.error("Không nạp được model nghiên cứu thận CT: %s", exc)
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Model nghiên cứu thận CT chưa sẵn sàng; kiểm tra checkpoint và extra Keras.",
+                    ) from exc
+                request.app.state.kidney_ct_research_model = model
+            try:
+                result = await run_in_threadpool(predict_kidney_ct_slice, image, model=model)
+            except Exception as exc:
+                logger.error("Inference model nghiên cứu thận CT thất bại: %s", exc)
+                raise HTTPException(status_code=500, detail="Không chạy được model nghiên cứu thận CT.") from exc
+        finally:
+            ANALYSIS_SEMAPHORE.release()
+
+        return {
+            "ok": True,
+            "model": "Kidney Tumor EfficientNetB4",
+            "target": "kidney",
+            "modality": "ct",
+            "result": asdict(result),
+            "research_only": True,
+            "clinical_validation": False,
+        }
+
+    @app.post("/api/research/lung-ct", dependencies=[STAFF_REQUIRED])
+    async def research_lung_ct(request: Request):
+        """Run the quarantined lung CT slice classifier outside clinical inference."""
+        raw_length = request.headers.get("content-length")
+        if raw_length is None:
+            raise HTTPException(status_code=411, detail="Cần Content-Length để giới hạn dung lượng tải lên.")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length không hợp lệ.") from exc
+        if content_length > MAX_RESEARCH_IMAGE_BYTES + MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh nghiên cứu vượt quá 20 MB.")
+
+        form = await request.form(max_files=1, max_fields=1)
+        try:
+            uploaded = form.get("file")
+            if not isinstance(uploaded, UploadFile) or not uploaded.filename:
+                raise HTTPException(status_code=400, detail="Cần gửi một ảnh CT lát cắt 2D trong trường `file`.")
+            payload = await uploaded.read(MAX_RESEARCH_IMAGE_BYTES + 1)
+            if len(payload) > MAX_RESEARCH_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="Ảnh nghiên cứu vượt quá 20 MB.")
+            try:
+                with Image.open(BytesIO(payload)) as decoded:
+                    if decoded.format not in {"JPEG", "PNG", "BMP", "WEBP", "TIFF"}:
+                        raise HTTPException(status_code=400, detail="Chỉ nhận ảnh JPEG, PNG, BMP, WebP hoặc TIFF.")
+                    if getattr(decoded, "n_frames", 1) != 1:
+                        raise HTTPException(status_code=400, detail="Chỉ nhận ảnh đơn khung 2D, không nhận ảnh động hoặc TIFF nhiều trang.")
+                    if decoded.width * decoded.height > MAX_RESEARCH_IMAGE_PIXELS:
+                        raise HTTPException(status_code=413, detail="Ảnh vượt giới hạn 40 megapixel.")
+                    decoded.load()
+                    image = decoded.copy()
+            except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise HTTPException(status_code=400, detail="Tệp không phải ảnh 2D hợp lệ; DICOM và volume không được hỗ trợ ở endpoint này.") from exc
+        finally:
+            await form.close()
+
+        if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="Hệ thống đang xử lý một yêu cầu khác. Vui lòng thử lại sau.")
+        try:
+            model = getattr(request.app.state, "lung_ct_research_model", None)
+            if model is None:
+                try:
+                    model = await run_in_threadpool(load_lung_ct_research_model)
+                except Exception as exc:
+                    logger.error("Không nạp được model nghiên cứu phổi CT: %s", exc)
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Model nghiên cứu phổi CT chưa sẵn sàng; kiểm tra checkpoint và SHA-256.",
+                    ) from exc
+                request.app.state.lung_ct_research_model = model
+            try:
+                result = await run_in_threadpool(predict_lung_ct_slice, image, model=model)
+            except Exception as exc:
+                logger.error("Inference model nghiên cứu phổi CT thất bại: %s", exc)
+                raise HTTPException(status_code=500, detail="Không chạy được model nghiên cứu phổi CT.") from exc
+        finally:
+            ANALYSIS_SEMAPHORE.release()
+
+        return {
+            "ok": True,
+            "model": "EfficientNet Lung CT Cancer Subtyping",
+            "target": "lung",
+            "modality": "ct",
+            "result": asdict(result),
+            "research_only": True,
+            "clinical_validation": False,
+        }
+
+    @app.post("/api/research/lung-ct-3d-nodule", dependencies=[STAFF_REQUIRED])
+    async def research_lung_ct_3d_nodule(request: Request):
+        """Classify one supplied 3D CT nodule patch outside clinical inference."""
+        raw_length = request.headers.get("content-length")
+        if raw_length is None:
+            raise HTTPException(status_code=411, detail="Cần Content-Length để giới hạn dung lượng tải lên.")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length không hợp lệ.") from exc
+        if content_length > MAX_LUNG_CT_3D_PATCH_BYTES + MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="Patch CT nghiên cứu vượt quá 64 MB.")
+
+        form = await request.form(max_files=1, max_fields=1)
+        temp_dir = Path(tempfile.mkdtemp(prefix="oncovision-sws-lung-"))
+        form_closed = False
+        try:
+            uploaded = form.get("file")
+            if not isinstance(uploaded, UploadFile) or not uploaded.filename:
+                raise HTTPException(status_code=400, detail="Cần gửi một patch nốt CT 3D NIfTI trong trường `file`.")
+            lower_name = uploaded.filename.lower()
+            if not lower_name.endswith((".nii", ".nii.gz")):
+                raise HTTPException(status_code=400, detail="Chỉ nhận patch NIfTI (.nii hoặc .nii.gz), không nhận DICOM.")
+
+            suffix = ".nii.gz" if lower_name.endswith(".nii.gz") else ".nii"
+            input_path = temp_dir / f"nodule_patch{suffix}"
+            uploaded_size = 0
+            with input_path.open("wb") as destination:
+                while chunk := await uploaded.read(1024 * 1024):
+                    uploaded_size += len(chunk)
+                    if uploaded_size > MAX_LUNG_CT_3D_PATCH_BYTES:
+                        raise HTTPException(status_code=413, detail="Patch CT nghiên cứu vượt quá 64 MB.")
+                    destination.write(chunk)
+            await form.close()
+            form_closed = True
+
+            try:
+                await run_in_threadpool(
+                    validate_lung_ct_nodule_patch,
+                    input_path,
+                    max_voxels=MAX_LUNG_CT_3D_PATCH_VOXELS,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
+                raise HTTPException(status_code=429, detail="Hệ thống đang xử lý một yêu cầu khác. Vui lòng thử lại sau.")
+            try:
+                model = getattr(request.app.state, "lung_ct_3d_research_model", None)
+                if model is None:
+                    try:
+                        model = await run_in_threadpool(load_lung_ct_3d_research_model)
+                    except Exception as exc:
+                        logger.error("Không nạp được model SWS++ nghiên cứu phổi CT 3D: %s", exc)
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Model SWS++ chưa sẵn sàng; kiểm tra checkpoint, SHA-256 và extra MONAI.",
+                        ) from exc
+                    request.app.state.lung_ct_3d_research_model = model
+                try:
+                    result = await run_in_threadpool(predict_lung_ct_nodule_patch, input_path, model=model)
+                except Exception as exc:
+                    logger.error("Inference model SWS++ nghiên cứu phổi CT 3D thất bại: %s", exc)
+                    raise HTTPException(status_code=500, detail="Không chạy được model SWS++ nghiên cứu phổi CT 3D.") from exc
+            finally:
+                ANALYSIS_SEMAPHORE.release()
+
+            return {
+                "ok": True,
+                "model": "ResNet50-SWS++ Fold1",
+                "target": "lung",
+                "modality": "ct_3d_nodule_patch",
+                "result": asdict(result),
+                "research_only": True,
+                "clinical_validation": False,
+            }
+        finally:
+            if not form_closed:
+                await form.close()
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    @app.post("/api/research/renal-net-mri", dependencies=[STAFF_REQUIRED])
+    async def research_renal_net_mri(request: Request):
+        """Run quarantined Renal-Net MRI segmentation outside clinical inference."""
+        raw_length = request.headers.get("content-length")
+        if raw_length is None:
+            raise HTTPException(status_code=411, detail="Cần Content-Length để giới hạn dung lượng tải lên.")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length không hợp lệ.") from exc
+        if content_length > MAX_RESEARCH_VOLUME_BYTES + MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="Volume nghiên cứu vượt quá 512 MB.")
+
+        form = await request.form(max_files=1, max_fields=1)
+        form_closed = False
+        keep_temp_dir = False
+        temp_dir = Path(tempfile.mkdtemp(prefix="oncovision-renalnet-"))
+        try:
+            uploaded = form.get("file")
+            sequence = form.get("sequence")
+            if not isinstance(uploaded, UploadFile) or not uploaded.filename:
+                raise HTTPException(status_code=400, detail="Cần gửi một volume MRI trong trường `file`.")
+            if not isinstance(sequence, str) or sequence.strip().lower() not in {"t1", "t2"}:
+                raise HTTPException(status_code=400, detail="Cần khai báo `sequence` là `t1` hoặc `t2`.")
+            lower_name = uploaded.filename.lower()
+            if not lower_name.endswith((".nii", ".nii.gz", ".mha")):
+                raise HTTPException(status_code=400, detail="Chỉ nhận volume NIfTI (.nii/.nii.gz) hoặc MetaImage (.mha).")
+
+            suffix = ".nii.gz" if lower_name.endswith(".nii.gz") else Path(lower_name).suffix
+            input_path = temp_dir / f"input{suffix}"
+            output_path = temp_dir / "renalnet_mask.nii.gz"
+            uploaded_size = 0
+            with input_path.open("wb") as destination:
+                while chunk := await uploaded.read(1024 * 1024):
+                    uploaded_size += len(chunk)
+                    if uploaded_size > MAX_RESEARCH_VOLUME_BYTES:
+                        raise HTTPException(status_code=413, detail="Volume nghiên cứu vượt quá 512 MB.")
+                    destination.write(chunk)
+            await form.close()
+            form_closed = True
+
+            try:
+                await run_in_threadpool(
+                    validate_renal_net_mri_volume,
+                    input_path,
+                    max_voxels=MAX_RESEARCH_VOLUME_VOXELS,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.error("Không kiểm tra được volume MRI cho Renal-Net: %s", exc)
+                raise HTTPException(status_code=400, detail="Tệp không phải volume MRI 3D hợp lệ.") from exc
+
+            if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
+                raise HTTPException(status_code=429, detail="Hệ thống đang xử lý một yêu cầu khác. Vui lòng thử lại sau.")
+            try:
+                result = await run_in_threadpool(
+                    predict_renal_net_mri,
+                    input_path,
+                    output_path,
+                    sequence=sequence,
+                )
+            except (FileNotFoundError, RuntimeError, ValueError) as exc:
+                logger.error("Renal-Net MRI chưa sẵn sàng hoặc không chạy được: %s", exc)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Renal-Net MRI chưa sẵn sàng; kiểm tra archive/checkpoint và extra renal-net-research.",
+                ) from exc
+            except Exception as exc:
+                logger.error("Inference Renal-Net MRI thất bại: %s", exc)
+                raise HTTPException(status_code=500, detail="Không chạy được inference Renal-Net MRI.") from exc
+            finally:
+                ANALYSIS_SEMAPHORE.release()
+
+            keep_temp_dir = True
+            return FileResponse(
+                output_path,
+                media_type="application/gzip",
+                filename="renalnet_research_mask.nii.gz",
+                headers={
+                    "X-Model-Name": "Renal-Net MRI",
+                    "X-Target": "kidney",
+                    "X-Modality": "MRI",
+                    "X-RenalNet-Sequence": result.sequence,
+                    "X-RenalNet-Kidney-Voxels": str(result.kidney_voxels),
+                    "X-RenalNet-Mass-Voxels": str(result.renal_mass_voxels),
+                    "X-RenalNet-Mass-Volume-ML": f"{result.renal_mass_volume_ml:.6f}",
+                    "X-Research-Only": "true",
+                    "X-Clinical-Validation": "false",
+                },
+                background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+            )
+        finally:
+            if not form_closed:
+                await form.close()
+            if not keep_temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+
+    @app.post("/api/research/prostate-provicnet", dependencies=[STAFF_REQUIRED])
+    async def research_prostate_provicnet(request: Request):
+        """Run quarantined ProViCNet MRI/TRUS segmentation outside clinical inference."""
+        raw_length = request.headers.get("content-length")
+        if raw_length is None:
+            raise HTTPException(status_code=411, detail="Cần Content-Length để giới hạn dung lượng tải lên.")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length không hợp lệ.") from exc
+        if content_length > MAX_PROVICNET_UPLOAD_BYTES + MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="Tổng dung lượng volume ProViCNet vượt quá 512 MB.")
+
+        form = await request.form(max_files=4, max_fields=5)
+        form_closed = False
+        keep_temp_dir = False
+        temp_dir = Path(tempfile.mkdtemp(prefix="oncovision-provicnet-"))
+        try:
+            modality = form.get("modality")
+            if not isinstance(modality, str) or modality.strip().lower() not in {"mri", "trus"}:
+                raise HTTPException(status_code=400, detail="Cần khai báo `modality` là `mri` hoặc `trus`.")
+            modality = modality.strip().lower()
+            field_names = ("t2", "adc", "dwi", "gland_mask") if modality == "mri" else ("trus", "gland_mask")
+            if (
+                set(form.keys()) != {"modality", *field_names}
+                or len(form.getlist("modality")) != 1
+                or any(len(form.getlist(name)) != 1 for name in field_names)
+            ):
+                raise HTTPException(status_code=400, detail="Các trường upload không khớp modality ProViCNet.")
+
+            paths: dict[str, Path] = {}
+            uploaded_size = 0
+            for name in field_names:
+                uploaded = form.get(name)
+                if not isinstance(uploaded, UploadFile) or not uploaded.filename:
+                    raise HTTPException(status_code=400, detail=f"Cần gửi volume NIfTI trong trường `{name}`.")
+                filename = uploaded.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if not filename.endswith((".nii", ".nii.gz")):
+                    raise HTTPException(status_code=400, detail="ProViCNet chỉ nhận volume NIfTI (.nii/.nii.gz).")
+                suffix = ".nii.gz" if filename.endswith(".nii.gz") else ".nii"
+                destination = temp_dir / f"{name}{suffix}"
+                with destination.open("wb") as output:
+                    while chunk := await uploaded.read(1024 * 1024):
+                        uploaded_size += len(chunk)
+                        if uploaded_size > MAX_PROVICNET_UPLOAD_BYTES:
+                            raise HTTPException(status_code=413, detail="Tổng dung lượng volume ProViCNet vượt quá 512 MB.")
+                        output.write(chunk)
+                paths[name] = destination
+
+            await form.close()
+            form_closed = True
+            validator = validate_provicnet_mri_inputs if modality == "mri" else validate_provicnet_trus_inputs
+            try:
+                await run_in_threadpool(validator, paths, max_voxels=PROVICNET_MAX_VOLUME_VOXELS)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.error("Không kiểm tra được input ProViCNet: %s", exc)
+                raise HTTPException(status_code=400, detail="Tệp không phải volume ProViCNet hợp lệ.") from exc
+
+            if not ANALYSIS_SEMAPHORE.acquire(blocking=False):
+                raise HTTPException(status_code=429, detail="Hệ thống đang xử lý một yêu cầu khác. Vui lòng thử lại sau.")
+            output_path = temp_dir / "provicnet_research_mask.nii.gz"
+            try:
+                result = await run_in_threadpool(predict_provicnet, modality, paths, output_path)
+            except (FileNotFoundError, RuntimeError, ValueError) as exc:
+                logger.error("ProViCNet research chưa sẵn sàng hoặc không chạy được: %s", exc)
+                raise HTTPException(
+                    status_code=503,
+                    detail="ProViCNet research chưa sẵn sàng; kiểm tra checkpoint, source pinned và dependencies upstream.",
+                ) from exc
+            except Exception as exc:
+                logger.error("Inference ProViCNet thất bại: %s", exc)
+                raise HTTPException(status_code=500, detail="Không chạy được inference ProViCNet research.") from exc
+            finally:
+                ANALYSIS_SEMAPHORE.release()
+
+            keep_temp_dir = True
+            return FileResponse(
+                result.output_path,
+                media_type="application/gzip",
+                filename=f"provicnet_{modality}_research_mask.nii.gz",
+                headers={
+                    "X-Model-Name": "ProViCNet",
+                    "X-Target": "prostate",
+                    "X-Modality": modality.upper(),
+                    "X-ProViCNet-Class-Labels": "background,prostate_gland,cancer",
+                    "X-ProViCNet-Voxel-Counts": json.dumps(result.voxel_counts, separators=(",", ":")),
+                    "X-Research-Only": "true",
+                    "X-Clinical-Validation": "false",
+                },
+                background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+            )
+        finally:
+            if not form_closed:
+                await form.close()
+            if not keep_temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)

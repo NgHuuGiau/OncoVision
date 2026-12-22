@@ -18,7 +18,13 @@ import numpy as np
 from PIL import Image
 
 from medical.cancer_catalog import get_cancer_target
-from medical.cancer_model_registry import modality_key, target_model_paths
+from medical.cancer_model_registry import (
+    catalogued_model_entry,
+    is_catalogued_model,
+    modality_key,
+    probe_runtime_capability,
+    target_model_paths,
+)
 from medical.classifier import MedicalClassifierModel, load_medical_classifier
 from medical.cnn_classifier import (
     MedicalCNNClassifierWrapper,
@@ -30,11 +36,6 @@ from medical.dashboard import write_inference_dashboard
 from medical.dataset import (
     infer_medical_upload_context,
     normalize_uploaded_image,
-    sample_medical_video_frames,
-)
-from medical.model_policy import (
-    iter_medical_runtime_model_paths,
-    resolve_medical_runtime_model_path,
 )
 from medical.model_versioning import read_model_manifest
 from medical.pipeline.config import (
@@ -58,6 +59,8 @@ from medical.pipeline.helpers import (
     _sanitize_filename_part,
     _validate_output_path,
 )
+from medical.pipeline.video_analysis import VideoAnalysisMixin
+from medical.pipeline.volume_analysis import analyze_volume
 from medical.reporting import build_artifact_stamp, write_case_report
 from medical.validator import (
     _DICOM_MODALITY_MAP,
@@ -70,8 +73,6 @@ from medical.validator import (
 )
 from medical.volume_inference import (
     TorchVolumeRuntime,
-    load_medical_volume,
-    render_volume_overlay,
 )
 from utils.draw_utils import draw_detection_results
 from utils.logger import sanitize_path_for_log
@@ -81,7 +82,7 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[str, float], None] | None
 
 
-class MedicalImageAnalyzer:
+class MedicalImageAnalyzer(VideoAnalysisMixin):
     def __init__(self, config: MedicalImageAnalyzerConfig | None = None, detector_backend: DetectorBackend | None = None) -> None:
         self.config = config or build_default_medical_analyzer_config()
         self._detector_backend = detector_backend
@@ -154,6 +155,44 @@ class MedicalImageAnalyzer:
             if not paths[name].is_file() and candidate is not None:
                 paths[name] = Path(candidate)
         return paths
+
+    def _is_catalogued_model(
+        self,
+        path: Path,
+        kind: str,
+        target_key: str | None = None,
+        modality: str | None = None,
+    ) -> bool:
+        selected_target = target_key or self._active_target_key
+        selected_modality = modality or self._active_modality
+        if selected_target is None or selected_modality is None:
+            return False
+        return is_catalogued_model(
+            path,
+            selected_target,
+            kind,
+            selected_modality,
+            base=self.config.target_model_root,
+        )
+
+    def _catalogued_model_entry(
+        self,
+        path: Path,
+        kind: str,
+        target_key: str | None = None,
+        modality: str | None = None,
+    ) -> dict | None:
+        selected_target = target_key or self._active_target_key
+        selected_modality = modality or self._active_modality
+        if selected_target is None or selected_modality is None:
+            return None
+        return catalogued_model_entry(
+            path,
+            selected_target,
+            kind,
+            selected_modality,
+            base=self.config.target_model_root,
+        )
 
         # --- 6.3: Image Analysis Entry Point ---
 
@@ -262,6 +301,7 @@ class MedicalImageAnalyzer:
         # Xác định target_key: ưu tiên requested > validation > auto-detect từ pixel.
         # Reset trước mỗi lần gọi để auto-detect thất bại không tái dùng target của request trước.
         self._active_target_key = None
+        auto_detected_modality: str | None = None
 
         if requested_target_key is not None:
             self._active_target_key = requested_target_key
@@ -278,6 +318,7 @@ class MedicalImageAnalyzer:
                         paths = self._target_paths(detected_target, detected_modality)
                         if paths["classifier"].is_file() or paths["detector"].is_file():
                             self._active_target_key = detected_target
+                            auto_detected_modality = detected_modality
                             logger.info("Auto-detect cancer type: %s (modality: %s) — model xác minh OK",
                                         detected_target, detected_modality)
                         else:
@@ -297,6 +338,21 @@ class MedicalImageAnalyzer:
             )
 
         self._active_modality = validation.modality
+        # Auto-detect đã xác định target bằng classifier của một modality cụ thể:
+        # dùng modality đó thay cho pixel guess thô (vd "Nội soi" → "Ảnh soi cổ tử cung")
+        # để resolve đúng slot model. Không ghi đè modality do người dùng chọn.
+        if (
+            auto_detected_modality is not None
+            and requested_modality_key is None
+            and (
+                self._active_modality is None
+                or (
+                    modality_key(self._active_modality) != modality_key(auto_detected_modality)
+                    and self._active_modality in {"CT", "MRI", "Siêu âm", "Nội soi", "PET", "PET/CT"}
+                )
+            )
+        ):
+            self._active_modality = auto_detected_modality
         self._runtime_model_path = None
         self._brain_fallback_active = False
         is_volume_input = resolved_source.is_dir() or resolved_source.name.lower().endswith(
@@ -328,12 +384,24 @@ class MedicalImageAnalyzer:
         try:
             self.ensure_ready(self._active_target_key, validation.modality)
         except FileNotFoundError as exc:
-            raise FileNotFoundError(
-                "Chưa có model medical để phân tích. Hãy bổ sung model suy luận đã chuẩn bị bên ngoài vào "
-                "models/pretrained/ hoặc kiểm tra config/medical_settings.yaml "
-                "(brain_model, modality_model).\n"
-                f"Chi tiet: {exc}"
-            ) from exc
+            retry_modality = self._retry_with_available_modality(validation.modality)
+            if retry_modality is None:
+                raise FileNotFoundError(
+                    "Chưa có model medical để phân tích. Hãy bổ sung model suy luận đã chuẩn bị bên ngoài vào "
+                    "models/pretrained/ hoặc kiểm tra config/medical_settings.yaml "
+                    "(brain_model, modality_model).\n"
+                    f"Chi tiet: {exc}"
+                ) from exc
+            warning = (
+                f"Ảnh được nhận diện là {validation.modality}; {self._active_target_key} chưa có model cho loại này "
+                f"nên hệ thống dùng model {retry_modality}. Hãy kiểm tra lại loại phim."
+            )
+            logger.warning(warning)
+            validation = replace(
+                validation,
+                modality=retry_modality,
+                quality_warnings=(*validation.quality_warnings, warning),
+            )
         self._call_progress(progress_callback, "Normalizing image...", 0.10)
         if self._brain_fallback_active:
             if requested_body_region not in {None, "brain"}:
@@ -580,155 +648,15 @@ class MedicalImageAnalyzer:
         progress_callback: ProgressCallback,
         started_at: float,
     ) -> MedicalAnalysisResult:
-        target_key = requested_target_key or self._target_key_from_body_region(validation.body_region)
-        if target_key is None:
-            raise ValueError("UNKNOWN_3D_TARGET: Không xác định được nhóm ung thư cho volume 3D.")
-        paths = self._target_paths(target_key, validation.modality)
-        model_path = paths["volume_model"]
-        manifest_path = paths["volume_manifest"]
-        if model_path is None or manifest_path is None or not Path(model_path).is_file() or not Path(manifest_path).is_file():
-            raise ValueError(
-                f"MISSING_3D_MODEL: Cần cả volume.pt2 (hoặc volume.pt cũ) và volume.json trong "
-                f"{paths['directory']} để phân tích {target_key} trên MRI/CT 3D."
-            )
-        runtime_paths = (Path(model_path), Path(manifest_path))
-        if self._volume_runtime is None or (
-            self._volume_runtime_path is not None and self._volume_runtime_path != runtime_paths
-        ):
-            self._volume_runtime = TorchVolumeRuntime(model_path, manifest_path)
-            self._volume_runtime_path = runtime_paths
-        if self._volume_runtime.manifest.target != target_key:
-            raise ValueError(
-                "TARGET_MODEL_MISMATCH: target trong volume.json không khớp nhóm ung thư đã chọn."
-            )
-
-        deidentified_source = self._deidentify_input(source) if source.is_dir() else None
-        analysis_source = deidentified_source or source
-        self._call_progress(progress_callback, "Loading 3D volume...", 0.20)
-        volume = load_medical_volume(
-            analysis_source,
-            max_voxels=self.config.max_volume_voxels,
-            input_modalities=self._volume_runtime.manifest.input_modalities,
-        )
-        self._call_progress(progress_callback, "Running 3D inference...", 0.50)
-        inference = self._volume_runtime.predict(volume)
-        volume_mask_path = self._write_volume_mask(
-            inference.mask,
-            volume,
+        return analyze_volume(
+            self,
+            source,
+            validation=validation,
             patient_code=patient_code,
-        )
-        normalized_path, processed_path = render_volume_overlay(
-            volume,
-            inference,
-            self.config.processed_dir,
-            self.config.overlay_dir,
-            patient_code=patient_code,
-        )
-        detections = [
-            DetectionFinding(label=str(item["label"]), confidence=float(item["confidence"]), bbox=None)
-            for item in inference.predictions
-        ]
-        if not detections and inference.findings:
-            detections = [
-                DetectionFinding(label=item.label, confidence=item.confidence, bbox=None)
-                for item in inference.findings
-            ]
-        volume_findings = [
-            {
-                "label": item.label,
-                "confidence": item.confidence,
-                "bbox_voxel": list(item.bbox_voxel),
-                "bbox_mm": [round(value, 3) for value in item.bbox_mm],
-                "coordinate_system": volume.coordinate_system,
-                "voxel_count": item.voxel_count,
-                "volume_mm3": round(item.volume_mm3, 3),
-            }
-            for item in inference.findings
-        ]
-        risk_level, suspected_malignant, recommendation, average_confidence = self._classify_findings(detections)
-        warnings = sorted(set(validation.quality_warnings))
-        if not volume_findings:
-            warnings.append("Model 3D không trả về vùng tổn thương vượt ngưỡng segmentation.")
-        elapsed = time.monotonic() - started_at
-        payload = {
-            "case_id": case_id,
-            "patient_code": patient_code,
-            "source_image": str(source),
-            "normalized_image": str(normalized_path),
-            "processed_image": str(processed_path),
-            "model_name": Path(model_path).name,
-            "input_dimension": "3d",
-            "volume_shape": list(volume.array.shape),
-            "spacing_xyz_mm": list(volume.spacing_xyz),
-            "coordinate_system": volume.coordinate_system,
-            "risk_level": risk_level,
-            "suspected_malignant": suspected_malignant,
-            "clinical_assessment_available": False,
-            "average_confidence": average_confidence,
-            "recommendation": recommendation,
-            "detections": [
-                {"label": item.label, "confidence": item.confidence, "bbox": None} for item in detections
-            ],
-            "volume_findings": volume_findings,
-            "volume_mask_path": str(volume_mask_path) if volume_mask_path else None,
-            "localization_available": bool(volume_findings),
-            "quality_warnings": warnings,
-            "stages": {
-                "validate": {"status": validation.status, "confidence": max(validation.modality_confidence, validation.body_region_confidence), "message": validation.message},
-                "volume_inference": {"status": "success", "confidence": average_confidence, "message": "Đã chạy model 3D trên toàn volume."},
-            },
-            "disclaimer": MEDICAL_DISCLAIMER,
-            "gradcam_overlays": [],
-            "deidentified": deidentified_source is not None,
-            "dicom_info": None,
-            "modality": validation.modality or volume.modality,
-            "body_region": validation.body_region or target_key,
-            "analysis_time_seconds": elapsed,
-        }
-        self._call_progress(progress_callback, "Writing 3D report...", 0.90)
-        report_json_path, report_md_path, _ = write_case_report(self.config.reports_dir, payload)
-        write_inference_dashboard(
-            self.config.reports_dir,
-            {
-                "patient_code": patient_code,
-                "source_image": str(source),
-                "risk_level": risk_level,
-                "suspected_malignant": suspected_malignant,
-                "clinical_assessment_available": False,
-                "average_confidence": average_confidence,
-                "detection_count": len(volume_findings),
-                "quality_warnings": warnings,
-                "model_name": Path(model_path).name,
-            },
-        )
-        return MedicalAnalysisResult(
             case_id=case_id,
-            patient_code=patient_code,
-            source_image=source,
-            normalized_image=normalized_path,
-            processed_image=processed_path,
-            report_json_path=report_json_path,
-            report_md_path=report_md_path,
-            detections=detections,
-            risk_level=risk_level,
-            suspected_malignant=suspected_malignant,
-            recommendation=recommendation,
-            disclaimer=MEDICAL_DISCLAIMER,
-            average_confidence=average_confidence,
-            model_name=Path(model_path).name,
-            quality_warnings=warnings,
-            stage_confidences={"validate": max(validation.modality_confidence, validation.body_region_confidence), "volume_inference": average_confidence},
-            stage_messages={"validate": validation.message or "", "volume_inference": "Đã chạy model 3D trên toàn volume."},
-            deidentified_source=deidentified_source,
-            analysis_time_seconds=elapsed,
-            modality=validation.modality or volume.modality,
-            body_region=validation.body_region or target_key,
-            input_dimension="3d",
-            volume_findings=volume_findings,
-            volume_shape=tuple(int(value) for value in volume.array.shape),
-            volume_spacing_xyz_mm=volume.spacing_xyz,
-            volume_coordinate_system=volume.coordinate_system,
-            volume_mask_path=volume_mask_path,
+            requested_target_key=requested_target_key,
+            progress_callback=progress_callback,
+            started_at=started_at,
         )
 
         # --- 6.5: Pipeline Stages ---
@@ -846,124 +774,6 @@ class MedicalImageAnalyzer:
             "report": report_stage,
         }
 
-    @staticmethod
-    def _fit_video_frame(frame: np.ndarray, image_size: int) -> np.ndarray:
-        height, width = frame.shape[:2]
-        scale = min(image_size / max(width, 1), image_size / max(height, 1))
-        resized = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))))
-        canvas: np.ndarray = np.zeros((image_size, image_size, 3), dtype=np.uint8)
-        x = (image_size - resized.shape[1]) // 2
-        y = (image_size - resized.shape[0]) // 2
-        canvas[y : y + resized.shape[0], x : x + resized.shape[1]] = resized
-        return canvas
-
-    @staticmethod
-    def _aggregate_video_detections(items: list[DetectionFinding]) -> list[DetectionFinding]:
-        grouped: dict[str, list[DetectionFinding]] = {}
-        for item in items:
-            grouped.setdefault(item.label, []).append(item)
-        aggregated: list[DetectionFinding] = []
-        for label_items in grouped.values():
-            best = max(label_items, key=lambda item: item.confidence)
-            aggregated.append(
-                replace(
-                    best,
-                    confidence=float(np.mean([item.confidence for item in label_items])),
-                )
-            )
-        return sorted(aggregated, key=lambda item: item.confidence, reverse=True)
-
-        # --- 6.6: Video Analysis ---
-
-    def _run_video_samples(
-        self,
-        source: Path,
-        normalized_path: Path,
-        validation: ValidationResult,
-        modality_profile: dict[str, Any],
-    ) -> tuple[
-        np.ndarray,
-        np.ndarray,
-        list[DetectionFinding],
-        list[DetectionFinding],
-        dict[str, PipelineStageResult],
-        list[str],
-        int,
-        int,
-    ]:
-        samples = sample_medical_video_frames(source, max_frames=self.config.video_sample_frames)
-        analyzed: list[tuple[int, np.ndarray, np.ndarray, list[DetectionFinding], dict[str, PipelineStageResult]]] = []
-        warnings = list(validation.quality_warnings)
-        for frame_index, timestamp, frame in samples:
-            image = self._fit_video_frame(frame, self.config.image_size)
-            prepared = self._prepare_image_for_analysis(image, modality=validation.modality)
-            warnings.extend(self._evaluate_image_quality(prepared, modality=validation.modality))
-            stages = self._run_pipeline_stages(
-                prepared,
-                normalized_path,
-                validation,
-                modality_profile=modality_profile,
-                detect_image=image,
-            )
-            raw = (stages["detect"].details or {}).get("detections", [])
-            detections = [
-                replace(item, frame_index=frame_index, timestamp_seconds=timestamp)
-                for item in _coerce_detections(raw)
-            ]
-            analyzed.append((frame_index, image, prepared, detections, stages))
-        representative = max(
-            analyzed,
-            key=lambda item: max((finding.confidence for finding in item[3]), default=-1.0),
-        )
-        representative_index, image, prepared, overlay_detections, stages = representative
-        detections = self._aggregate_video_detections(
-            [finding for _index, _image, _prepared, findings, _stages in analyzed for finding in findings]
-        )
-        detect_confidence = float(np.mean([item.confidence for item in detections])) if detections else 0.0
-        stages["detect"] = replace(
-            stages["detect"],
-            status="success" if detections else "uncertain",
-            confidence=detect_confidence,
-            message=f"Đã tổng hợp dự đoán từ {len(samples)} khung hình trải đều video.",
-            details={
-                "detections": [
-                    {
-                        "label": item.label,
-                        "confidence": item.confidence,
-                        "bbox": list(item.bbox) if item.bbox else None,
-                        "segmentation": [list(point) for point in item.segmentation] if item.segmentation else None,
-                        "frame_index": item.frame_index,
-                        "timestamp_seconds": item.timestamp_seconds,
-                    }
-                    for item in detections
-                ]
-            },
-        )
-        certainty_threshold = modality_profile.get("certainty_threshold", self.config.certainty_threshold)
-        stages["classify"] = replace(
-            stages["classify"],
-            status="success" if detect_confidence >= certainty_threshold else "uncertain",
-            confidence=detect_confidence,
-            message="Đã tính điểm tổng hợp trên các khung video được lấy mẫu.",
-            details={"average_confidence": detect_confidence, "certainty_threshold": certainty_threshold},
-        )
-        stages["report"] = replace(
-            stages["report"],
-            confidence=min(stages["validate"].confidence, stages["preprocess"].confidence, detect_confidence),
-        )
-        warnings.append(f"Video được lấy mẫu {len(samples)} khung hình trải đều; overlay dùng khung {representative_index}.")
-        if not cv2.imwrite(str(normalized_path), image):
-            raise OSError(f"Không thể ghi khung video đại diện: {normalized_path}")
-        return (
-            image,
-            prepared,
-            detections,
-            overlay_detections,
-            stages,
-            sorted(set(warnings)),
-            len(samples),
-            representative_index,
-        )
 
     def _get_modality_profile(self, modality: str | None) -> dict[str, Any]:
         modality_key = (modality or "").lower()
@@ -1327,6 +1137,10 @@ class MedicalImageAnalyzer:
                         raw_xyxy[0], raw_xyxy[1], raw_xyxy[2], raw_xyxy[3], img_w, img_h,
                     )
                     cls_id = int(box.cls[0].item())
+                    if cls_id not in names:
+                        # Class id ngoài names (head COCO đổi tên nhãn): bỏ box này
+                        # thay vì để số nguyên rơi vào nhãn phát hiện.
+                        continue
                     confidence = float(box.conf[0].item())
                     bbox, bbox_reliable = self._normalize_bbox(
                         raw_xyxy, image.shape
@@ -1457,50 +1271,56 @@ class MedicalImageAnalyzer:
             self._active_modality = modality or "demo"
             return self._runtime_model_path
         
-        if target_key is not None:
-            target = get_cancer_target(target_key)
-            if target is None:
-                raise FileNotFoundError(f"Nhóm ung thư không có trong catalog: {target_key}")
-            paths = self._target_paths(target.key, modality)
-            model_path = paths["classifier"] if paths["classifier"].is_file() else paths["detector"]
-            if not model_path.is_file():
-                raise FileNotFoundError(
-                    f"Thiếu classifier.pt hoặc detector.pt cho {target.label} trong {paths['directory']}."
-                )
-            if self._runtime_model_path != model_path:
-                self._classifier_model = None
-                self._classifier_model_path = None
-                self._cnn_wrapper_cache = None
-                self._cnn_wrapper_cache_path = None
-            self._runtime_model_path = model_path
-            self._active_target_key = target.key
-            self._active_modality = modality
-            self._log_model_manifest(model_path)
-            return model_path
-        try:
-            model_path = resolve_medical_runtime_model_path(self.config)
-        except FileNotFoundError:
-            brain_model_path = Path(self.config.brain_model_path) if self.config.brain_model_path else None
-            if brain_model_path is not None and brain_model_path.exists():
-                logger.warning(
-                    "[Medical] Chua co model tong quat, chi co brain model (%s). "
-                    "Chỉ phân tích được ảnh vùng đầu (body_region=brain).",
-                    brain_model_path.name,
-                )
-                self._brain_fallback_active = True
-                self._runtime_model_path = brain_model_path
-                self._active_target_key = "brain"
-                return brain_model_path
-            candidates = ", ".join(str(p) for p in iter_medical_runtime_model_paths(self.config))
-            raise FileNotFoundError(
-                "Thiếu model medical để phân tích. Đã thử các đường dẫn: "
-                f"{candidates}. Hãy cập nhật model_path, fallback_model_path hoặc brain_model trong config/medical_settings.yaml. "
-                "Hoặc bật demo_mode trong config để chạy không cần model."
-            )
-        self.config = self.config.with_model_path(model_path)
+        target = get_cancer_target(target_key) if target_key is not None else None
+        if target is None or modality is None:
+            raise FileNotFoundError("Cần target và modality cụ thể có trong active model catalog để chạy inference.")
+        paths = self._target_paths(target.key, modality)
+        model_path = None
+        probe_errors = []
+        for kind in ("classifier", "detector"):
+            candidate = paths[kind]
+            if not candidate.is_file():
+                continue
+            catalog_entry = self._catalogued_model_entry(candidate, kind, target.key, modality)
+            if catalog_entry is None:
+                continue
+            ok, reason = probe_runtime_capability(candidate, kind, expected_labels=catalog_entry["labels"])
+            if ok:
+                model_path = candidate
+                break
+            probe_errors.append(f"{candidate.name}: {reason}")
+        if model_path is None:
+            details = "; ".join(probe_errors)
+            if not details:
+                details = "không có checkpoint có entry catalog/hash hợp lệ trong đúng slot"
+            raise FileNotFoundError(f"{target.key} ({target.label}) / {modality} chưa sẵn sàng: {details}.")
+
+        if self._runtime_model_path != model_path:
+            self._classifier_model = None
+            self._classifier_model_path = None
+            self._cnn_wrapper_cache = None
+            self._cnn_wrapper_cache_path = None
         self._runtime_model_path = model_path
+        self._active_target_key = target.key
+        self._active_modality = modality
         self._log_model_manifest(model_path)
         return model_path
+
+    def _retry_with_available_modality(self, modality: str | None) -> str | None:
+        """Thử modality khác của cùng target khi slot hiện tại chưa có checkpoint."""
+        if self._active_target_key is None:
+            return None
+        from medical.dataset import available_medical_modalities_for_target
+
+        for candidate in available_medical_modalities_for_target(self._active_target_key):
+            if modality_key(candidate) == modality_key(modality):
+                continue
+            try:
+                self.ensure_ready(self._active_target_key, candidate)
+            except FileNotFoundError:
+                continue
+            return candidate
+        return None
 
     def _log_model_manifest(self, model_path: Path) -> None:
         try:
@@ -1727,6 +1547,15 @@ class MedicalImageAnalyzer:
     def _load_default_backend(self) -> DetectorBackend | None:
         detector_path = self._active_detector_path()
         if detector_path and detector_path.is_file():
+            catalog_entry = self._catalogued_model_entry(detector_path, "detector")
+            if catalog_entry is None:
+                return None
+            ok, reason = probe_runtime_capability(
+                detector_path, "detector", expected_labels=catalog_entry["labels"]
+            )
+            if not ok:
+                logger.warning("Bỏ qua detector không vượt runtime probe %s: %s", detector_path, reason)
+                return None
             try:
                 from ultralytics import YOLO
 
@@ -1742,25 +1571,27 @@ class MedicalImageAnalyzer:
 
     def _active_detector_path(self) -> Path | None:
         if self._active_target_key is not None:
-            return self._target_paths(self._active_target_key, self._active_modality)["detector"]
-        return Path(self.config.yolo_model_path) if self.config.yolo_model_path is not None else None
+            path = self._target_paths(self._active_target_key, self._active_modality)["detector"]
+            if self._is_catalogued_model(path, "detector"):
+                return path
+        return None
 
     def _detector_slot_warning(self) -> str | None:
-        """Báo khi detector đang nằm ở cấp cơ quan nhưng ảnh dùng ô modality trống."""
+        """Báo khi detector local không có admission ở slot target/modality hiện hành."""
         if self._active_target_key is None or self._detector_backend is not None:
             return None
-        active = self._active_detector_path()
-        if active is None or Path(active).is_file():
-            return None
+        slot_detector = self._target_paths(self._active_target_key, self._active_modality)["detector"]
+        if slot_detector.is_file():
+            if self._is_catalogued_model(slot_detector, "detector"):
+                return None
+            return f"Không dùng detector ở slot {slot_detector}: file chưa có admission/hash hợp lệ trong catalog."
         root_detector = target_model_paths(self._active_target_key, self.config.target_model_root)["detector"]
-        if not root_detector.is_file():
-            return None
-        return (
-            f"Không dùng detector định vị: {active} không tồn tại, trong khi detector đang đặt ở cấp "
-            f"cơ quan ({root_detector}). Ảnh có modality={self._active_modality} nên runtime tìm model "
-            f"trong đúng ô {self._active_target_key}/<modality>/ — đặt lại bằng "
-            "scripts/fetch_model.py --modality để định vị hoạt động."
-        )
+        if root_detector.is_file():
+            return (
+                f"Không dùng detector cấp cơ quan {root_detector}: file chưa có admission/hash hợp lệ trong catalog. "
+                f"Runtime chỉ nhận model đúng slot {self._active_target_key}/{self._active_modality or 'unknown'}/."
+            )
+        return None
 
     @staticmethod
     def _validate_detector_backend(backend: Any) -> None:
@@ -1772,9 +1603,26 @@ class MedicalImageAnalyzer:
         coco_markers = {"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"}
         if len(labels) >= 20 and len(labels & coco_markers) >= 5:
             raise ValueError("đây là model vật thể phổ thông, không phải model định vị y khoa")
+        # Một số checkpoint COCO được sửa names thành nhãn y khoa nhưng head vẫn
+        # giữ nguyên số lớp COCO (vd nc=80 với 2 nhãn) -> cls id lệch khỏi names.
+        # Chỉ chặn khi đọc được nc thật và lệch rõ ràng; backend không có head thì bỏ qua.
+        try:
+            layers = getattr(getattr(backend, "model", None), "model", None)
+            head_nc = getattr(layers[-1], "nc", None) if layers else None
+            if head_nc is not None and names and int(head_nc) != len(names):
+                raise ValueError(
+                    f"head có {int(head_nc)} lớp nhưng names chỉ có {len(names)} nhãn; "
+                    "checkpoint không khớp định dạng detector y khoa"
+                )
+        except ValueError:
+            raise
+        except Exception:
+            pass
 
     def _load_classifier(self) -> MedicalClassifierModel:
         model_path = self._active_model_path()
+        if not self._is_catalogued_model(model_path, "classifier"):
+            raise FileNotFoundError(f"Checkpoint classifier chưa được admission/hash xác minh: {model_path}")
         if self._classifier_model is None or self._classifier_model_path != model_path:
             self._classifier_model = load_medical_classifier(model_path)
             self._classifier_model_path = model_path
@@ -1782,6 +1630,8 @@ class MedicalImageAnalyzer:
 
     def _load_cnn_wrapper(self) -> MedicalCNNClassifierWrapper | None:
         model_path = self._active_model_path()
+        if not self._is_catalogued_model(model_path, "classifier"):
+            return None
         if self._cnn_wrapper_cache is not None and self._cnn_wrapper_cache_path == model_path:
             return self._cnn_wrapper_cache
         if is_cnn_classifier_path(model_path):
@@ -1792,8 +1642,11 @@ class MedicalImageAnalyzer:
         return None
 
     def _load_brain_wrapper(self) -> MedicalCNNClassifierWrapper | None:
-        model_path = self._target_paths("brain")["classifier"]
+        modality = self._active_modality or "mri"
+        model_path = self._target_paths("brain", modality)["classifier"]
         if not model_path.is_file():
+            return None
+        if not self._is_catalogued_model(model_path, "classifier", "brain", modality):
             return None
         if self._brain_wrapper_cache is not None and self._brain_wrapper_cache_path == model_path:
             return self._brain_wrapper_cache
@@ -1805,16 +1658,7 @@ class MedicalImageAnalyzer:
         return None
 
     def _load_modality_wrapper(self) -> MedicalCNNClassifierWrapper | None:
-        if self.config.modality_model_path is None:
-            return None
-        model_path = Path(self.config.modality_model_path)
-        if self._modality_wrapper_cache is not None and self._modality_wrapper_cache_path == model_path:
-            return self._modality_wrapper_cache
-        if is_cnn_classifier_path(model_path):
-            wrapper = load_cnn_classifier(model_path)
-            self._modality_wrapper_cache = wrapper
-            self._modality_wrapper_cache_path = model_path
-            return wrapper
+        # A global modality classifier has no admission slot in the active cancer catalog.
         return None
 
     @staticmethod
@@ -2024,9 +1868,14 @@ class MedicalImageAnalyzer:
         )
 
         # Nhãn phủ định (mô hình báo không có bệnh) không bao giờ được gắn ác tính,
-        # bất kể confidence cao mấy.
-        is_negative = top_label in self._NEGATIVE_LABELS or any(
-            neg in top_label for neg in ("no_tumor", "no_cancer", "benign", "pneumonia", "covid")
+        # bất kể confidence cao mấy. So khớp theo token để bắt nhãn ghép như
+        # kidney_normal / normal_thyroid / No, nhưng không nhầm "abnormal".
+        label_tokens = set(top_label.split("_"))
+        is_negative = (
+            top_label in self._NEGATIVE_LABELS
+            or bool(label_tokens & {"normal", "healthy", "benign", "clear", "negative", "pneumonia", "covid", "tuberculosis"})
+            or any(neg in top_label for neg in ("no_tumor", "no_cancer", "notumor", "nocancer"))
+            or top_label == "no"
         )
 
         # Xác định risk level dựa trên 3 mức ngưỡng từ config

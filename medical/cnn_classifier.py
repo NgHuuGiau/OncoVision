@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import pickle
 import re
 from pathlib import Path
@@ -19,8 +20,36 @@ from medical.network_policy import resolve_pretrained
 logger = logging.getLogger(__name__)
 
 
+class _CerviGuardBackbone(nn.Module):
+    """CerviGuard colposcopy CNN truc quan (smartclover/cerviguard_lesion): tra ve dac trung 128 chieu.
+
+    Khoa state_dict khop upstream: conv_layers.* (Conv-BN-ReLU-MaxPool x4) + fc_layers.*.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        layers: list[nn.Module] = []
+        in_ch = 3
+        for out_ch in (32, 64, 128, 256):
+            layers.extend([nn.Conv2d(in_ch, out_ch, 3, padding=1), nn.BatchNorm2d(out_ch), nn.ReLU(inplace=True), nn.MaxPool2d(2, 2)])
+            in_ch = out_ch
+        self.conv_layers = nn.Sequential(*layers)
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.fc_layers = nn.Sequential(
+            nn.Linear(256, 256), nn.ReLU(inplace=True), nn.Dropout(0.5),
+            nn.Linear(256, 128), nn.ReLU(inplace=True), nn.Dropout(0.5),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.avgpool(self.conv_layers(x)).flatten(1)
+        return self.fc_layers(x)
+
+
 def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:  # type: ignore[attr-defined,union-attr,index,assignment,no-redef,operator]
-    if name.startswith("timm:"):
+    if name == "cerviguard":
+        model = _CerviGuardBackbone()
+        feature_size = 128
+    elif name.startswith("timm:"):
         import timm
         timm_name = name.split("timm:", 1)[1]
         model: nn.Module = timm.create_model(timm_name, pretrained=pretrained, num_classes=0)
@@ -36,6 +65,12 @@ def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:  # ty
         from torchvision.models import ResNet50_Weights, resnet50
 
         model = resnet50(weights=ResNet50_Weights.DEFAULT if pretrained else None)  # type: ignore[assignment]
+        feature_size = model.fc.in_features  # type: ignore[union-attr]
+        model.fc = nn.Identity()  # type: ignore[union-attr]
+    elif name == "resnet152":
+        from torchvision.models import resnet152
+
+        model = resnet152(weights=None)  # type: ignore[assignment]
         feature_size = model.fc.in_features  # type: ignore[union-attr]
         model.fc = nn.Identity()  # type: ignore[union-attr]
     elif name == "resnet34":
@@ -90,6 +125,7 @@ class MedicalCNNClassifier(nn.Module):
         pretrained: bool = True,
         dropout: float = 0.3,
         head: str = "mlp",
+        hidden_size: int | tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
         self.backbone_name = backbone
@@ -104,8 +140,26 @@ class MedicalCNNClassifier(nn.Module):
         if head == "linear":
             # Head ngoài (checkpoint bên thứ ba) chỉ có 1 lớp Linear trên đặc trưng backbone.
             self.classifier = nn.Linear(feature_size, num_classes)
+        elif head == "ln_linear":
+            # LayerNorm + Linear (HF ConvNeXt head): LN sau pooling, không gập được vào Linear.
+            self.classifier = nn.Sequential(
+                nn.LayerNorm(feature_size),
+                nn.Linear(feature_size, num_classes),
+            )
+        elif head == "mlp2":
+            # Hai lớp ẩn: Linear->ReLU->Dropout->Linear->ReLU->Linear (checkpoint mammogram e-mny).
+            h1, h2 = hidden_size if isinstance(hidden_size, tuple) else (512, 256)
+            # Index Linear tại 0/3/5 khớp fc.* của checkpoint gốc (eval: Dropout là identity).
+            self.classifier = nn.Sequential(
+                nn.Linear(feature_size, h1),
+                nn.ReLU(),
+                nn.Dropout(p=dropout),
+                nn.Linear(h1, h2),
+                nn.ReLU(),
+                nn.Linear(h2, num_classes),
+            )
         else:
-            hidden_size = max(64, feature_size // 2)
+            hidden_size = hidden_size or max(64, feature_size // 2)
             self.classifier = nn.Sequential(
                 nn.LayerNorm(feature_size),
                 nn.Linear(feature_size, hidden_size),
@@ -199,6 +253,15 @@ class MedicalCNNClassifierWrapper:
                 tensor = tensor.half()
             probs = self.model.predict_proba(tensor).cpu().numpy()[0]
         probs = self._apply_temperature(probs)
+        if not np.all(np.isfinite(probs)) and self._use_fp16:
+            # FP16 tràn số gây NaN trên một số checkpoint (vd prostate/mri):
+            # chuyển FP32 và tính lại một lượt thường để không phát nhãn bừa.
+            self.model.float()
+            self._use_fp16 = False
+            tensor = _load_image_as_tensor(
+                source, image_size=self.image_size, assume_bgr=True, interpolation=self.interpolation
+            ).unsqueeze(0).to(self.device)
+            probs = self._apply_temperature(self.model.predict_proba(tensor).cpu().numpy()[0])
         ranked = np.argsort(-probs)[: max(1, top_k)]
         return [
             {
@@ -281,13 +344,13 @@ class MedicalCNNClassifierWrapper:
             source_path = Path(path).resolve()
             is_trusted = any(source_path.is_relative_to(d) for d in trusted_dirs if d.exists())
             
-            if not is_trusted:
+            if not is_trusted or os.environ.get("ONCOVISION_ALLOW_UNSAFE_CHECKPOINT") != "1":
                 raise RuntimeError(
-                    f"Checkpoint {path} contains unsafe pickle data and is not from a trusted directory. "
-                    f"Only TorchScript (.pt2) or weights_only=True compatible checkpoints are allowed from untrusted sources."
+                    f"Checkpoint {path} chỉ nạp được bằng weights_only=True. Nếu đây là checkpoint "
+                    f"legacy local đáng tin cậy, đặt ONCOVISION_ALLOW_UNSAFE_CHECKPOINT=1 để cho phép."
                 ) from e
             
-            # Trusted local file - log warning and load with weights_only=False
+            # Trusted local file + explicit opt-in - log warning and load with weights_only=False
             logger.warning("Loading trusted checkpoint with weights_only=False: %s (reason: %s)", path, e)
             checkpoint = torch.load(path, map_location="cpu", weights_only=False)
 
@@ -380,12 +443,21 @@ class MedicalCNNClassifierWrapper:
             raise TypeError("Checkpoint khong hop le: khong phai dict")
 
         # Build model with detected backbone and head
+        hidden_meta = None
+        if isinstance(checkpoint, dict):
+            hidden_meta = checkpoint.get("hidden_sizes") or checkpoint.get("hidden_size")
+        if hidden_meta is None and head == "mlp2":
+            _c0 = state_dict.get("classifier.0.weight")
+            _c3 = state_dict.get("classifier.3.weight")
+            if _c0 is not None and _c3 is not None:
+                hidden_meta = (int(_c0.shape[0]), int(_c3.shape[0]))
         model = MedicalCNNClassifier(
             num_classes=num_classes,
             backbone=backbone,
             pretrained=False,
             dropout=dropout,
             head=head,
+            hidden_size=hidden_meta,
         )
 
         # Remap state_dict keys to match model structure (e.g., backbone.classifier.* -> classifier.*)
@@ -550,6 +622,10 @@ class MedicalCNNClassifierWrapper:
         
         # Detect backbone type
         backbone = backbone_meta  # default to metadata
+
+        if "conv_layers" in keys_str and "fc_layers" in keys_str:
+            backbone = "cerviguard"
+            logger.warning("Phat hien CerviGuard custom CNN (conv_layers/fc_layers)")
         
         # --- Custom architecture detection (P0 fix) ---
         
@@ -559,7 +635,8 @@ class MedicalCNNClassifierWrapper:
             logger.warning("Phat hieu brain Swin raw format (swin.* + classifier.*)")
         # Liver/ct: custom swin wrapper 'backbone.swin.*' + 'backbone.classifier.*'
         elif has_backbone_prefix and "backbone.swin." in keys_str:
-            backbone = "swin_tiny_patch4_window7_224"
+            _s2 = [int(m.group(1)) for k in keys for m in [re.search(r"layers\.2\.blocks\.(\d+)\.", k)] if m]
+            backbone = "swin_base_patch4_window7_224" if (_s2 and max(_s2) >= 17) else "swin_tiny_patch4_window7_224"
             logger.warning("Phat hieu liver/ct custom swin wrapper")
         # Thyroid: custom convnext 'backbone.resnet.*' (metadata says resnet50 but it's convnext)
         elif has_backbone_prefix and "backbone.resnet." in keys_str:
@@ -581,22 +658,30 @@ class MedicalCNNClassifierWrapper:
         elif "denseblock" in stripped_str:
             backbone = "densenet121"
         elif "swin" in stripped_str:
-            if "swin.embeddings" in stripped_str or "swin.encoder" in stripped_str or "swin_tiny" in backbone_meta or "tiny" in stripped_str:
-                backbone = "swin_tiny_patch4_window7_224"
+            # Infer Swin variant from stage-2 depth (tiny=6, small=18@96dim differs by embed; base=18).
+            _stage2 = [int(m.group(1)) for k in keys for m in [re.search(r"layers\.2\.blocks\.(\d+)\.", k)] if m]
+            if _stage2 and max(_stage2) >= 17:
+                backbone = "swin_base_patch4_window7_224"
             else:
                 backbone = "swin_tiny_patch4_window7_224"
         elif "embeddings" in stripped_str:
             backbone = backbone_meta
         elif "stages" in stripped_str:
             backbone = "convnext_tiny"
+        elif "layer_scale" in stripped_str:
+            # torchvision ConvNeXt (features.* + layer_scale); khac EfficientNet cung dung features.*
+            backbone = "convnext_tiny"
         elif "patch_embed" in stripped_str:
-            backbone = "vit"
+            backbone = backbone_meta if backbone_meta.startswith("vit") else "vit_base_patch16_224"
         elif "conv_stem" in stripped_str and "blocks." in stripped_str or "conv_stem" in stripped_str or ("features.0.0.weight" in stripped_str and "features.0.1.weight" in stripped_str):
             backbone = "efficientnet_b0"
         elif "layer1" in stripped_str or "conv1" in stripped_str:
             # Count backbone keys (stripped of prefix) to distinguish resnet variants
             backbone_key_count = sum(1 for k in stripped_str.split() if k.startswith(("layer", "conv1", "bn1", "maxpool")))
-            if not has_backbone_prefix:
+            if len(keys) > 500:
+                # ResNet152 state_dict co ~900 tensor, vuot xa ResNet50 (~320)
+                backbone = "resnet152"
+            elif not has_backbone_prefix:
                 if len(keys) <= 130:
                     backbone = "resnet18"
                 elif len(keys) <= 230:
@@ -633,13 +718,21 @@ class MedicalCNNClassifierWrapper:
         is_mlp_head = has_classifier_1 and has_classifier_4  # MLP has 3 layers: 0, 1, 4
         is_simple_linear = has_top_level_classifier_weight or has_fc or has_head_prefix or has_backbone_classifier_weight
         
-        if is_simple_linear and not is_mlp_head:
+        has_c0 = "classifier.0.weight" in keys
+        has_c3 = "classifier.3.weight" in keys
+        has_c5 = "classifier.5.weight" in keys
+        if has_c0 and has_c3 and has_c5 and not has_classifier_4:
+            head = "mlp2"
+        elif has_c0 and has_classifier_1 and not has_classifier_4 and not has_c3:
+            head = "ln_linear"
+        elif is_simple_linear and not is_mlp_head:
             head = "linear"
         else:
             head = "mlp"
         
         if backbone != backbone_meta:
-            logger.warning(
+            # Metadata trong checkpoint đã cũ; kiến trúc dò từ state_dict là nguồn đúng.
+            logger.info(
                 "Backbone metadata='%s' nhưng phát hiện='%s' — dùng backbone phát hiện tự động",
                 backbone_meta, backbone
             )

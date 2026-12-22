@@ -138,6 +138,24 @@ def launch_web_desktop(
     profile = QWebEngineProfile.defaultProfile()
     profile.setHttpCacheType(profile.HttpCacheType.MemoryHttpCache)
 
+    # Camera trong web UI cần quyền media; chỉ cấp khi người dùng bấm nút trong trang.
+    from PySide6.QtWebEngineCore import QWebEnginePage
+
+    def on_feature_permission_requested(origin, feature) -> None:
+        granted = feature in (
+            QWebEnginePage.Feature.MediaAudioCapture,
+            QWebEnginePage.Feature.MediaVideoCapture,
+        )
+        web_view.page().setFeaturePermission(
+            origin,
+            feature,
+            QWebEnginePage.PermissionPolicy.PermissionGrantedByUser
+            if granted
+            else QWebEnginePage.PermissionPolicy.PermissionDeniedByUser,
+        )
+
+    web_view.page().featurePermissionRequested.connect(on_feature_permission_requested)
+
     # Khi web page load xong, chuyển từ loading sang web view
     def on_load_finished(ok: bool) -> None:
         if ok:

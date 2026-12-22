@@ -538,6 +538,11 @@ def detect_non_medical_image(
     std_val = float(np.std(gray))
     black_ratio = float(np.sum(gray < 20)) / gray.size
     local_var = float(np.var(gray[::10, ::10])) if gray.shape[0] > 10 and gray.shape[1] > 10 else 0.0
+    mean_r, mean_g, mean_b = float(np.mean(r)), float(np.mean(g)), float(np.mean(b))
+    # Tông niêm mạc (nội soi/soi cổ tử cung): đỏ chiếm ưu thế.
+    is_mucosa_tone = (
+        channel_diff > 18.0 and mean_r > 60 and mean_r > mean_g * 1.15 and mean_r > mean_b * 1.15
+    )
 
     if std_val < 5.0 or (mean_val < 5.0 and std_val < 5.0) or (mean_val > 250.0 and std_val < 5.0):
         return "Ảnh trống hoặc đơn sắc, không phải ảnh y khoa."
@@ -552,9 +557,8 @@ def detect_non_medical_image(
         ):
             return "Ảnh màu thông thường không khớp với loại ảnh y khoa dạng xám (CT/MRI/X-quang/Siêu âm/Mammogram)."
         mean_r, mean_g, mean_b = float(np.mean(r)), float(np.mean(g)), float(np.mean(b))
-        is_mucosa = mean_r > 60 and mean_r > mean_g * 1.15 and mean_r > mean_b * 1.15
         is_histopathology = mean_r > mean_g * 1.05 and mean_b > mean_g * 1.05
-        if not (is_mucosa or is_histopathology):
+        if not (is_mucosa_tone or is_histopathology):
             return "Ảnh màu thông thường không khớp đặc trưng ảnh y khoa."
 
     # Skip COCO check only for truly grayscale images (low channel_diff) 
@@ -578,7 +582,11 @@ def detect_non_medical_image(
                     cls_id = int(box.cls[0])
                     label = str(names.get(cls_id, "")).lower()
                     conf = float(box.conf[0])
-                    if label in _NON_MEDICAL_COCO_CLASSES and conf >= coco_conf_threshold:
+                    threshold = coco_conf_threshold
+                    if is_mucosa_tone and label == "person":
+                        # Ảnh nội soi/soi niêm mạc hay bị YOLO COCO nhận nhầm là người (đo thực tế ≤ 0.68).
+                        threshold = max(threshold, 0.85)
+                    if label in _NON_MEDICAL_COCO_CLASSES and conf >= threshold:
                         return f"Phát hiện đối tượng đời thường ({label}, {conf:.0%}), không phải ảnh y khoa."
         except Exception:
             pass

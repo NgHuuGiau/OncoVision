@@ -7,6 +7,8 @@ from pathlib import Path
 
 from medical.cancer_catalog import COMMON_CANCER_TARGETS
 from medical.cancer_model_registry import (
+    catalogued_model_entry,
+    is_catalogued_model,
     modality_key,
     probe_runtime_capability,
     target_model_paths,
@@ -62,8 +64,15 @@ def _count_cases(case_db_path: Path) -> int:
         return 0
 
 
-def _ready_modalities(ready_targets) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(modality for target in ready_targets for modality in target.modalities))
+def _ready_modalities(modality_capabilities: dict[str, dict[str, dict[str, bool]]]) -> tuple[str, ...]:
+    ready_modalities = []
+    for target in COMMON_CANCER_TARGETS:
+        target_capabilities = modality_capabilities.get(target.key, {})
+        for modality in target.modalities:
+            canonical = _canonical_modality(modality)
+            if canonical and target_capabilities.get(canonical, {}).get("runtime_ready", False):
+                ready_modalities.append(modality)
+    return tuple(dict.fromkeys(ready_modalities))
 
 
 class _suppress_model_probe_logs:
@@ -99,41 +108,6 @@ def get_medical_system_status() -> MedicalSystemStatus:
     export_dir = Path(config.working_dir) / "exports"
     case_db_path = Path(config.working_dir).parent / "onco.db"
 
-    # Demo mode: bypass model requirements, return ready status
-    if getattr(config, "demo_mode", False):
-        return MedicalSystemStatus(
-            configured_model_path=config.model_path,
-            resolved_model_path=Path("demo_mode"),
-            allow_fallback_model=config.allow_fallback_model,
-            using_fallback_model=False,
-            model_ready=True,
-            model_message="Demo mode: chạy không cần model thực tế",
-            report_files=count_files(report_dir),
-            normalized_files=count_files(normalized_dir),
-            overlay_files=count_files(overlay_dir),
-            export_files=count_files(export_dir),
-            case_db_path=case_db_path,
-            case_count=_count_cases(case_db_path),
-            screening_targets=tuple((target.label, True) for target in COMMON_CANCER_TARGETS),
-            analyzed_cancers=tuple(target.label for target in COMMON_CANCER_TARGETS),
-            analyzed_modalities=tuple(dict.fromkeys(m for t in COMMON_CANCER_TARGETS for m in t.modalities)),
-            classification_ready=True,
-            localization_ready=True,
-            volume_ready=True,
-            clinical_validation_ready=False,
-            all_targets_ready=True,
-            target_capabilities={
-                target.key: {
-                    "runtime_ready": True,
-                    "classification_ready": True,
-                    "localization_ready": True,
-                    "volume_ready": True,
-                    "clinical_validation_ready": False,
-                }
-                for target in COMMON_CANCER_TARGETS
-            },
-        )
-
     try:
         resolved_model_path = resolve_medical_runtime_model_path(config)
         resolved_model_abs = resolved_model_path.resolve(strict=False)
@@ -155,7 +129,7 @@ def get_medical_system_status() -> MedicalSystemStatus:
         resolved_model_path = None
         using_fallback_model = False
         brain_model_path = Path(config.brain_model_path) if config.brain_model_path else None
-        if brain_model_path is not None and brain_model_path.exists():
+        if brain_model_path is not None and brain_model_path.is_file():
             resolved_model_path = brain_model_path
             model_ready = True
             model_message = f"Chỉ phân tích ảnh vùng não bằng model: {brain_model_path.name}"
@@ -166,7 +140,7 @@ def get_medical_system_status() -> MedicalSystemStatus:
     target_root = Path(getattr(config, "target_model_root", "models/pretrained/cancers"))
     target_capabilities: dict[str, dict[str, bool]] = {}
     modality_capabilities: dict[str, dict[str, dict[str, bool]]] = {}
-    resolved_target_paths: dict[str, dict[str, Path]] = {}
+    verified_target_model_paths: dict[str, list[Path]] = {}
     target_messages: list[str] = []
     for target in COMMON_CANCER_TARGETS:
         candidates = [target_model_paths(target.key, target_root)]
@@ -192,19 +166,28 @@ def get_medical_system_status() -> MedicalSystemStatus:
         localization = False
         organ_root_ready = False
         modality_slot_ready = False
+        verified_model_paths: list[Path] = []
         with _suppress_model_probe_logs():
             for index, item in enumerate(candidate_paths):
+                candidate_modality = (
+                    None
+                    if Path(item["directory"]).resolve(strict=False)
+                    == (target_root / target.key).resolve(strict=False)
+                    else Path(item["directory"]).name
+                )
                 for name in ("classifier", "detector"):
                     path = item[name]
                     if not path.is_file():
                         continue
-                    # File ngoài target_root (model legacy của config) giữ kiểm theo tồn tại;
-                    # file trong cancers/ phải nạp được runtime thật mới tính sẵn sàng.
-                    if path.is_relative_to(target_root):
-                        ok, reason = probe_runtime_capability(path, name)
-                    else:
-                        ok, reason = True, ""
+                    catalog_entry = catalogued_model_entry(
+                        path, target.key, name, candidate_modality, base=target_root
+                    )
+                    if catalog_entry is None:
+                        target_messages.append(f"{target.label}: {path.name} chưa có entry catalog/hash hợp lệ; không nạp.")
+                        continue
+                    ok, reason = probe_runtime_capability(path, name, expected_labels=catalog_entry["labels"])
                     if ok:
+                        verified_model_paths.append(path)
                         if name == "classifier":
                             classification = True
                         else:
@@ -221,18 +204,25 @@ def get_medical_system_status() -> MedicalSystemStatus:
             target_messages.append(
                 f"{target.label}: model đang ở cấp cơ quan; ảnh có modality sẽ không dùng tới "
                 f"(runtime tìm trong {target.key}/<modality>/, vd {target.key}/{modality_key(target.modalities[0])}/) — "
-                "dùng scripts/fetch_model.py --modality để đặt đúng ô."
+                "người vận hành cần tự đặt checkpoint vào đúng thư mục modality và hoàn tất admission."
             )
-        ready_2d = next(
-            (item for item in candidate_paths if item["classifier"].is_file() or item["detector"].is_file()),
-            None,
-        )
-        if ready_2d is not None:
-            paths = ready_2d
         volume = False
         volume_errors: list[str] = []
         for item in candidate_paths:
             if not (item["volume_model"].is_file() and item["volume_manifest"].is_file()):
+                continue
+            candidate_modality = (
+                None
+                if Path(item["directory"]).resolve(strict=False)
+                == (target_root / target.key).resolve(strict=False)
+                else Path(item["directory"]).name
+            )
+            if not is_catalogued_model(
+                item["volume_model"], target.key, "volume", candidate_modality, base=target_root
+            ):
+                target_messages.append(
+                    f"{target.label}: volume model chưa có admission catalog/hash hỗ trợ; không nạp."
+                )
                 continue
             # Suppress volume load warnings during status check — chỉ cần biết ready/không ready
             with _suppress_volume_load_logs():
@@ -240,7 +230,7 @@ def get_medical_system_status() -> MedicalSystemStatus:
                     runtime = TorchVolumeRuntime(item["volume_model"], item["volume_manifest"], device="cpu")
                     if runtime.manifest.target == target.key:
                         volume = True
-                        paths = item
+                        verified_model_paths.append(item["volume_model"])
                         break
                 except Exception as exc:
                     volume_errors.append(f"{target.label}: model 3D không hợp lệ ({exc})")
@@ -253,12 +243,13 @@ def get_medical_system_status() -> MedicalSystemStatus:
             for validation_model in (item["volume_model"], item["classifier"], item["detector"]):
                 if not validation_model.is_file():
                     continue
+                if validation_model not in verified_model_paths:
+                    continue
                 clinical, _ = clinical_validation_status(item["clinical_validation"], validation_model)
                 if clinical:
                     break
             if clinical:
                 break
-        resolved_paths = paths
         target_capabilities[target.key] = {
             "runtime_ready": classification or localization or volume,
             "classification_ready": classification,
@@ -281,23 +272,32 @@ def get_medical_system_status() -> MedicalSystemStatus:
             mod_clinical = False
             
             with _suppress_model_probe_logs():
-                if paths["classifier"].is_file():
-                    if paths["classifier"].is_relative_to(target_root):
-                        ok, _ = probe_runtime_capability(paths["classifier"], "classifier")
-                    else:
-                        ok, _ = True, ""
+                classifier_entry = catalogued_model_entry(
+                    paths["classifier"], target.key, "classifier", modality, base=target_root
+                )
+                if paths["classifier"].is_file() and classifier_entry is not None:
+                    ok, _ = probe_runtime_capability(
+                        paths["classifier"], "classifier", expected_labels=classifier_entry["labels"]
+                    )
                     if ok:
                         mod_classification = True
-                
-                if paths["detector"].is_file():
-                    if paths["detector"].is_relative_to(target_root):
-                        ok, _ = probe_runtime_capability(paths["detector"], "detector")
-                    else:
-                        ok, _ = True, ""
+                detector_entry = catalogued_model_entry(
+                    paths["detector"], target.key, "detector", modality, base=target_root
+                )
+                if paths["detector"].is_file() and detector_entry is not None:
+                    ok, _ = probe_runtime_capability(
+                        paths["detector"], "detector", expected_labels=detector_entry["labels"]
+                    )
                     if ok:
                         mod_localization = True
             
-            if paths["volume_model"].is_file() and paths["volume_manifest"].is_file():
+            if (
+                paths["volume_model"].is_file()
+                and paths["volume_manifest"].is_file()
+                and is_catalogued_model(
+                    paths["volume_model"], target.key, "volume", modality, base=target_root
+                )
+            ):
                 with _suppress_volume_load_logs():
                     try:
                         runtime = TorchVolumeRuntime(paths["volume_model"], paths["volume_manifest"], device="cpu")
@@ -307,8 +307,21 @@ def get_medical_system_status() -> MedicalSystemStatus:
                         pass
             
             mod_clinical = False
-            for validation_model in (paths["volume_model"], paths["classifier"], paths["detector"]):
+            for kind, validation_model in (
+                ("volume", paths["volume_model"]),
+                ("classifier", paths["classifier"]),
+                ("detector", paths["detector"]),
+            ):
                 if not validation_model.is_file():
+                    continue
+                catalog_entry = catalogued_model_entry(
+                    validation_model, target.key, kind, modality, base=target_root
+                )
+                if catalog_entry is None:
+                    continue
+                if not probe_runtime_capability(
+                    validation_model, kind, expected_labels=catalog_entry["labels"]
+                )[0]:
                     continue
                 clinical, _ = clinical_validation_status(paths["clinical_validation"], validation_model)
                 if clinical:
@@ -333,7 +346,7 @@ def get_medical_system_status() -> MedicalSystemStatus:
             "volume_ready": volume,
             "clinical_validation_ready": clinical,
         }
-        resolved_target_paths[target.key] = resolved_paths
+        verified_target_model_paths[target.key] = verified_model_paths
 
     ready_targets = [target for target in COMMON_CANCER_TARGETS if target_capabilities[target.key]["runtime_ready"]]
     classification_ready = any(item["classification_ready"] for item in target_capabilities.values())
@@ -341,20 +354,40 @@ def get_medical_system_status() -> MedicalSystemStatus:
     volume_ready = any(item["volume_ready"] for item in target_capabilities.values())
     clinical_ready = any(item["clinical_validation_ready"] for item in target_capabilities.values())
     model_ready = bool(ready_targets)
-    if resolved_model_path is None and ready_targets:
-        first_paths = resolved_target_paths[ready_targets[0].key]
-        resolved_model_path = next(
-            (path for path in (first_paths["classifier"], first_paths["detector"], first_paths["volume_model"])
-            if path.is_file()),
-            None,
-        )
+    resolved_model_path = next(
+        (
+            path
+            for target in ready_targets
+            for path in verified_target_model_paths[target.key]
+        ),
+        None,
+    )
+    using_fallback_model = bool(
+        model_ready
+        and resolved_model_path is not None
+        and config.allow_fallback_model
+        and config.fallback_model_path is not None
+        and resolved_model_path.resolve(strict=False) == Path(config.fallback_model_path).resolve(strict=False)
+    )
     model_message = (
-        f"{model_message}; {len(ready_targets)}/{len(COMMON_CANCER_TARGETS)} nhóm có model runtime; "
+        f"{len(ready_targets)}/{len(COMMON_CANCER_TARGETS)} nhóm có checkpoint vượt runtime probe; "
         f"định vị {'có' if localization_ready else 'thiếu'}; volume 3D {'có' if volume_ready else 'thiếu'}; "
         f"kiểm định độc lập {'có' if clinical_ready else 'thiếu'}"
     )
-    if target_messages:
-        model_message += "; " + "; ".join(target_messages)
+    if not model_ready:
+        model_message = "Không có checkpoint y khoa vượt runtime probe trong các model path đã cấu hình; " + model_message
+    elif resolved_model_path is not None:
+        model_message = f"Model runtime đã probe thành công: {resolved_model_path}; " + model_message
+    unique_messages = list(dict.fromkeys(target_messages))
+    if unique_messages:
+        affected_targets = list(dict.fromkeys(message.split(":", 1)[0] for message in unique_messages))
+        target_summary = ", ".join(affected_targets[:4])
+        if len(affected_targets) > 4:
+            target_summary += f" và {len(affected_targets) - 4} nhóm khác"
+        model_message += (
+            f"; bỏ qua {len(unique_messages)} file local chưa có catalog/hash (không deserialize); "
+            f"nhóm có file: {target_summary}"
+        )
 
     return MedicalSystemStatus(
         configured_model_path=config.model_path,
@@ -373,7 +406,7 @@ def get_medical_system_status() -> MedicalSystemStatus:
             (target.label, target_capabilities[target.key]["runtime_ready"]) for target in COMMON_CANCER_TARGETS
         ),
         analyzed_cancers=tuple(target.label for target in ready_targets),
-        analyzed_modalities=_ready_modalities(ready_targets),
+        analyzed_modalities=_ready_modalities(modality_capabilities),
         classification_ready=classification_ready,
         localization_ready=localization_ready,
         volume_ready=volume_ready,
@@ -387,13 +420,18 @@ def get_medical_system_status() -> MedicalSystemStatus:
 def recommended_medical_commands(status: MedicalSystemStatus) -> list[str]:
     commands: list[str] = []
     if not status.model_ready:
-        commands.append(f"Bổ sung model suy luận vào models/pretrained/ (đang cấu hình: {status.configured_model_path.name})")
+        commands.append(
+            "Chỉ dùng checkpoint do người vận hành cung cấp sau khi catalog có license, SHA256, target/modality, labels "
+            "và đánh giá patient-split; sau admission, chạy run_doctor.py để kiểm tra runtime."
+        )
     if any((status.report_files, status.normalized_files, status.overlay_files, status.export_files)):
         commands.append("python entrypoints/run_chat.py --cleanup-output --older-than-days 30")
     if hasattr(status, "localization_ready") and not status.localization_ready:
-        commands.append("Bổ sung detector.pt cho từng nhóm cần tọa độ trong models/pretrained/cancers/<key>/")
+        commands.append("Chỉ thêm detector đã admission vào catalog theo đúng target và modality; không chép file trực tiếp")
     if hasattr(status, "volume_ready") and not status.volume_ready:
-        commands.append("Bổ sung volume.pt2 và volume.json cho từng nhóm MRI/CT 3D")
+        commands.append("Volume 3D chưa được catalog/downloader hỗ trợ; giữ capability này ở trạng thái chưa sẵn sàng")
     if hasattr(status, "clinical_validation_ready") and not status.clinical_validation_ready:
-        commands.append("Chạy validate-cohort và gửi báo cáo cho đơn vị lâm sàng độc lập phê duyệt")
+        commands.append(
+            "Cần đánh giá cohort độc lập và chữ ký Ed25519 của đơn vị phê duyệt; cấu hình public key tin cậy trước khi bật clinical readiness"
+        )
     return commands

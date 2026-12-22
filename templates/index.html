@@ -108,6 +108,7 @@
           </div>
           {% else %}
           <input type="file" id="fileInput" class="hidden" accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.dcm,.nii,.nii.gz">
+
           <div class="dropzone" id="dropzone">
             <div class="dropzone-icon">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -118,6 +119,7 @@
             <div class="modality-chips">
               <span>CT</span><span>MRI</span><span>X-Quang</span><span>Siêu âm</span><span>Nội soi</span>
             </div>
+
             <div id="uploadError" class="alert alert-error hidden" style="margin-top:12px;"></div>
           </div>
           {% endif %}
@@ -174,10 +176,7 @@
       <aside class="result-col" id="resultCol">
         <div class="tab-bar">
           <button type="button" class="tab-btn active" data-tab="result">Kết quả AI</button>
-          <button type="button" class="btn btn-icon btn-ghost settings-btn" title="Cài đặt">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        </button>
-        {% if current_user.role == 'admin' %}
+          {% if current_user.role == 'admin' %}
           <button type="button" class="tab-btn" data-tab="chat">Hội thoại</button>
           {% endif %}
         </div>
@@ -208,6 +207,11 @@
             <div>
               <div class="panel-heading" style="margin-bottom:6px;">Nhận định</div>
               <div class="finding-box" id="resReplyText">-</div>
+            </div>
+
+            <div id="detectionsWrap" class="hidden">
+              <div class="panel-heading" style="margin-bottom:6px;">Tọa độ tổn thương (x1, y1, x2, y2)</div>
+              <div class="finding-box" id="resDetections"></div>
             </div>
 
             <div class="action-pair">
@@ -241,9 +245,6 @@
             </details>
             {% endif %}
 
-            <button type="button" class="btn btn-icon btn-ghost settings-btn" title="Cài đặt">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        </button>
         {% if current_user.role == 'admin' %}
             <details class="fold hidden" id="adminFold">
               <summary>Quản lý & Phê duyệt ca</summary>
@@ -258,6 +259,7 @@
                 </div>
                 <button type="button" class="btn btn-primary btn-sm" id="approveBtn">Phê duyệt & Tạo mã</button>
                 <div id="publicCodeBanner" class="alert alert-ok hidden"></div>
+                <button type="button" class="btn btn-sm" id="deleteCaseBtn" style="color:#f87171;">Xóa ca này</button>
               </div>
             </details>
             {% endif %}
@@ -268,11 +270,16 @@
           <div class="disclaimer">{{ disclaimer }}</div>
         </div>
 
-        <button type="button" class="btn btn-icon btn-ghost" id="settingsBtn" title="Cài đặt">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        </button>
         {% if current_user.role == 'admin' %}
         <div class="chat-pane hidden" id="tabChat">
+          <div class="chat-history-bar">
+            <select class="select" id="conversationSelect" title="Chọn hội thoại">
+              <option value="">Hội thoại mới</option>
+            </select>
+            <button type="button" class="btn btn-icon btn-ghost" id="deleteConversationBtn" title="Xoá hội thoại đang chọn" disabled>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+            </button>
+          </div>
           <div class="chat-messages" id="chatLog">
             <div class="empty-state">Phân tích phim hoặc chọn hội thoại để ghi chú và trao đổi.</div>
           </div>
@@ -357,6 +364,6 @@
     window._OrbitControls = OrbitControls;
     window._DRACOLoader = DRACOLoader;
   </script>
-  <script defer src="/static/js/app.js?v=2"></script>
+  <script defer src="/static/js/app.js?v=3"></script>
 </body>
 </html>

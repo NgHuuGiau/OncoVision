@@ -102,6 +102,7 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
             QSpacerItem,
             QStackedWidget,
             QSystemTrayIcon,
+            QToolButton,
             QVBoxLayout,
             QWidget,
         )
@@ -548,9 +549,21 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
             self.search_box.setMinimumHeight(50)
             open_layout.addWidget(self.search_box)
 
+            history_head = QHBoxLayout()
+            history_head.setContentsMargins(0, 0, 0, 0)
             self.history_title = QLabel()
             self.history_title.setObjectName("SectionTitle")
-            open_layout.addWidget(self.history_title)
+            history_head.addWidget(self.history_title)
+            history_head.addStretch(1)
+            self.clear_history_button = QToolButton()
+            self.clear_history_button.setObjectName("HistoryDeleteButton")
+            self.clear_history_button.setCursor(Qt.PointingHandCursor)
+            self.clear_history_button.setAutoRaise(True)
+            self.clear_history_button.setFixedSize(24, 24)
+            self.clear_history_button.setToolTip("Xoá tất cả lịch sử")
+            self.clear_history_button.clicked.connect(self.clear_all_history)
+            history_head.addWidget(self.clear_history_button)
+            open_layout.addLayout(history_head)
 
             self.history_panel = QFrame()
             self.history_panel.setObjectName("HistoryPanel")
@@ -1049,6 +1062,33 @@ def launch_chat_app(*, window_title: str, camera_index: int = 0, app_mode: str =
                 if dicom_info and dicom_info.get("Modality"):
                     dcm_summary = "📋 Thông tin DICOM: " + " | ".join(f"{k}={v}" for k, v in dicom_info.items() if v)
                     self.add_message(ChatMessage(sender="assistant", text=dcm_summary))
+                detections = meta.get("detections") or []
+                volume_findings = meta.get("volume_findings") or []
+                coord_lines = []
+                for item in detections:
+                    bbox = item.get("bbox")
+                    coords = (
+                        ", ".join(str(round(float(v))) for v in bbox)
+                        if isinstance(bbox, list) and len(bbox) == 4
+                        else "-"
+                    )
+                    conf = item.get("confidence")
+                    conf_txt = f" ({round(float(conf) * 100)}%)" if conf is not None else ""
+                    coord_lines.append(f"• {item.get('label', 'tổn thương')}{conf_txt} → [{coords}]")
+                for item in volume_findings:
+                    voxel = item.get("bbox_voxel") or []
+                    mm = item.get("bbox_mm") or []
+                    line = f"• {item.get('label', 'tổn thương')} → voxel [{', '.join(str(v) for v in voxel)}]"
+                    if mm:
+                        line += f" | mm [{', '.join(f'{float(v):.1f}' for v in mm)}]"
+                    coord_lines.append(line)
+                if coord_lines:
+                    self.add_message(
+                        ChatMessage(
+                            sender="assistant",
+                            text="📍 Tọa độ tổn thương (x1, y1, x2, y2):\n" + "\n".join(coord_lines),
+                        )
+                    )
             except Exception:
                 pass
             self.scroll_to_bottom()

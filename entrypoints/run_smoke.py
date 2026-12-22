@@ -12,6 +12,10 @@ _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
+from utils.env_loader import load_dotenv_file
+
+load_dotenv_file()
+
 from utils.entrypoint_common import run_entrypoint
 
 PROJECT_ROOT = _project_root

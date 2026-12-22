@@ -8,16 +8,22 @@ import json
 import re
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import entrypoints.web.shared as web_shared
 from app.web_auth import WebAuthDatabase, hash_password
 from entrypoints import web_app
 from medical.chat_service import MedicalChatResponse
+from medical.kidney_ct_research import KidneyCTResearchResult
+from medical.lung_ct_research import LungCTResearchResult
+from medical.prostate_provicnet_research import ProViCNetResearchResult
+from medical.renal_net_research import RenalNetResearchResult
 
 
 class FullWebTest(unittest.TestCase):
@@ -50,6 +56,7 @@ class FullWebTest(unittest.TestCase):
             patch.object(web_shared, "_db", None),
             patch.object(web_shared, "_case_db", None),
             patch.object(web_shared, "_auth_db", auth_db),
+            patch.object(web_shared, "CHAT_HISTORY_DB_PATH", db_path),
             patch("entrypoints.web.upload_analyze.OUTPUT_DIR", self.output_dir),
             patch("entrypoints.web.upload_analyze._require_ready_capability", lambda target: None),
         ]
@@ -58,6 +65,8 @@ class FullWebTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
         self.client = TestClient(web_app.app)
+        self.client.app.state.kidney_ct_research_model = None
+        self.client.app.state.lung_ct_research_model = None
         self._login("admin", "AdminPass123!")
 
     def tearDown(self) -> None:
@@ -151,6 +160,235 @@ class FullWebTest(unittest.TestCase):
         metadata = body["metadata"]
         self.assertEqual(metadata["suspected_cancer"], "brain")
         self.assertIn("reply_text", body)
+
+    def test_research_kidney_ct_endpoint_runs_separate_model_and_marks_research_only(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (64, 64), color=(90, 90, 90)).save(image_buffer, format="PNG")
+        model = object()
+        expected = KidneyCTResearchResult(
+            predicted_class="Tumor",
+            score=0.4,
+            scores={"Cyst": 0.1, "Normal": 0.2, "Stone": 0.3, "Tumor": 0.4},
+        )
+        self.client.app.state.kidney_ct_research_model = None
+        with (
+            patch("entrypoints.web.upload_analyze.load_kidney_ct_research_model", return_value=model) as load_model,
+            patch("entrypoints.web.upload_analyze.predict_kidney_ct_slice", return_value=expected) as predict,
+        ):
+            response = self.client.post(
+                "/api/research/kidney-ct",
+                files={"file": ("slice.png", image_buffer.getvalue(), "image/png")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["target"], "kidney")
+        self.assertEqual(body["modality"], "ct")
+        self.assertTrue(body["research_only"])
+        self.assertFalse(body["clinical_validation"])
+        self.assertEqual(body["result"]["predicted_class"], "Tumor")
+        self.assertFalse(body["result"]["clinical_validation"])
+        load_model.assert_called_once_with()
+        predict.assert_called_once()
+        self.assertIs(predict.call_args.kwargs["model"], model)
+        self.client.app.state.kidney_ct_research_model = None
+
+    def test_research_kidney_ct_endpoint_rejects_non_raster_input_before_loading_model(self) -> None:
+        self.client.app.state.kidney_ct_research_model = None
+        with patch("entrypoints.web.upload_analyze.load_kidney_ct_research_model") as load_model:
+            response = self.client.post(
+                "/api/research/kidney-ct",
+                files={"file": ("scan.dcm", b"DICM-not-a-raster-image", "application/dicom")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("DICOM", response.json()["detail"])
+        load_model.assert_not_called()
+
+    def test_research_kidney_ct_endpoint_reports_missing_model_dependency(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (32, 32), color=(90, 90, 90)).save(image_buffer, format="PNG")
+        self.client.app.state.kidney_ct_research_model = None
+        with patch(
+            "entrypoints.web.upload_analyze.load_kidney_ct_research_model",
+            side_effect=RuntimeError("Keras unavailable"),
+        ):
+            response = self.client.post(
+                "/api/research/kidney-ct",
+                files={"file": ("slice.png", image_buffer.getvalue(), "image/png")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("chưa sẵn sàng", response.json()["detail"])
+
+    def test_research_lung_ct_endpoint_runs_separate_model_and_marks_research_only(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (64, 64), color=(90, 90, 90)).save(image_buffer, format="PNG")
+        model = object()
+        expected = LungCTResearchResult(
+            predicted_class="adenocarcinoma",
+            score=0.7,
+            scores={
+                "adenocarcinoma": 0.7,
+                "large.cell.carcinoma": 0.1,
+                "normal": 0.1,
+                "squamous.cell.carcinoma": 0.1,
+            },
+        )
+        with (
+            patch("entrypoints.web.upload_analyze.load_lung_ct_research_model", return_value=model) as load_model,
+            patch("entrypoints.web.upload_analyze.predict_lung_ct_slice", return_value=expected) as predict,
+        ):
+            response = self.client.post(
+                "/api/research/lung-ct",
+                files={"file": ("slice.png", image_buffer.getvalue(), "image/png")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["target"], "lung")
+        self.assertEqual(body["modality"], "ct")
+        self.assertTrue(body["research_only"])
+        self.assertFalse(body["clinical_validation"])
+        self.assertEqual(body["result"]["predicted_class"], "adenocarcinoma")
+        self.assertIn("0.60", body["result"]["disclaimer"])
+        load_model.assert_called_once_with()
+        predict.assert_called_once()
+        self.assertIs(predict.call_args.kwargs["model"], model)
+
+    def test_research_lung_ct_endpoint_rejects_dicom_before_model_loading(self) -> None:
+        self.client.app.state.lung_ct_research_model = None
+        with patch("entrypoints.web.upload_analyze.load_lung_ct_research_model") as load_model:
+            response = self.client.post(
+                "/api/research/lung-ct",
+                files={"file": ("scan.dcm", b"DICM-not-a-raster-image", "application/dicom")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("DICOM", response.json()["detail"])
+        load_model.assert_not_called()
+
+    def test_research_lung_ct_endpoint_reports_missing_checkpoint(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (32, 32), color=(90, 90, 90)).save(image_buffer, format="PNG")
+        self.client.app.state.lung_ct_research_model = None
+        with patch(
+            "entrypoints.web.upload_analyze.load_lung_ct_research_model",
+            side_effect=FileNotFoundError("missing candidate"),
+        ):
+            response = self.client.post(
+                "/api/research/lung-ct",
+                files={"file": ("slice.png", image_buffer.getvalue(), "image/png")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("chưa sẵn sàng", response.json()["detail"])
+
+    def test_research_renal_net_endpoint_returns_research_mask_and_metadata_headers(self) -> None:
+        import numpy as np
+        import SimpleITK as sitk
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "input.nii.gz"
+            sitk.WriteImage(sitk.GetImageFromArray(np.zeros((4, 5, 6), dtype=np.float32)), str(source))
+
+            def predict(input_path, output_path, *, sequence):
+                self.assertTrue(Path(input_path).is_file())
+                self.assertEqual(sequence, "t2")
+                sitk.WriteImage(sitk.GetImageFromArray(np.ones((4, 5, 6), dtype=np.uint8) * 2), str(output_path))
+                return RenalNetResearchResult(
+                    sequence="T2",
+                    kidney_voxels=0,
+                    renal_mass_voxels=120,
+                    renal_mass_volume_ml=0.12,
+                )
+
+            with patch("entrypoints.web.upload_analyze.predict_renal_net_mri", side_effect=predict) as run_model:
+                response = self.client.post(
+                    "/api/research/renal-net-mri",
+                    data={"sequence": "t2"},
+                    files={"file": ("kidney.nii.gz", source.read_bytes(), "application/gzip")},
+                    headers={"X-CSRF-Token": self.csrf},
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["X-Model-Name"], "Renal-Net MRI")
+        self.assertEqual(response.headers["X-RenalNet-Sequence"], "T2")
+        self.assertEqual(response.headers["X-RenalNet-Mass-Voxels"], "120")
+        self.assertEqual(response.headers["X-Research-Only"], "true")
+        self.assertEqual(response.headers["X-Clinical-Validation"], "false")
+        self.assertTrue(response.content.startswith(b"\x1f\x8b"))
+        run_model.assert_called_once()
+
+    def test_research_renal_net_endpoint_rejects_unsupported_file_before_inference(self) -> None:
+        with patch("entrypoints.web.upload_analyze.predict_renal_net_mri") as run_model:
+            response = self.client.post(
+                "/api/research/renal-net-mri",
+                data={"sequence": "t1"},
+                files={"file": ("scan.dcm", b"DICM-not-a-volume", "application/dicom")},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        run_model.assert_not_called()
+
+    def test_research_provicnet_mri_endpoint_returns_research_mask(self) -> None:
+        def predict(modality, paths, destination):
+            self.assertEqual(modality, "mri")
+            self.assertEqual(set(paths), {"t2", "adc", "dwi", "gland_mask"})
+            Path(destination).write_bytes(b"compressed-research-mask")
+            return ProViCNetResearchResult(
+                modality="mri",
+                output_path=Path(destination),
+                voxel_counts={"background": 10, "prostate_gland": 5, "cancer": 2},
+            )
+
+        with (
+            patch("entrypoints.web.upload_analyze.validate_provicnet_mri_inputs") as validate,
+            patch("entrypoints.web.upload_analyze.predict_provicnet", side_effect=predict) as run_model,
+        ):
+            response = self.client.post(
+                "/api/research/prostate-provicnet",
+                data={"modality": "mri"},
+                files=[
+                    ("t2", ("t2.nii.gz", b"t2-volume", "application/gzip")),
+                    ("adc", ("adc.nii.gz", b"adc-volume", "application/gzip")),
+                    ("dwi", ("dwi.nii.gz", b"dwi-volume", "application/gzip")),
+                    ("gland_mask", ("gland.nii.gz", b"gland-mask", "application/gzip")),
+                ],
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["X-Model-Name"], "ProViCNet")
+        self.assertEqual(response.headers["X-Target"], "prostate")
+        self.assertEqual(response.headers["X-Modality"], "MRI")
+        self.assertEqual(response.headers["X-Research-Only"], "true")
+        self.assertEqual(response.headers["X-Clinical-Validation"], "false")
+        self.assertEqual(response.content, b"compressed-research-mask")
+        validate.assert_called_once()
+        run_model.assert_called_once()
+
+    def test_research_provicnet_rejects_non_nifti_before_inference(self) -> None:
+        with patch("entrypoints.web.upload_analyze.predict_provicnet") as run_model:
+            response = self.client.post(
+                "/api/research/prostate-provicnet",
+                data={"modality": "trus"},
+                files=[
+                    ("trus", ("scan.png", b"not-a-volume", "image/png")),
+                    ("gland_mask", ("gland.nii.gz", b"mask", "application/gzip")),
+                ],
+                headers={"X-CSRF-Token": self.csrf},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        run_model.assert_not_called()
 
     # ── Test 4: Anatomy (11 targets) ──
     def test_api_anatomy_organs_all_11(self) -> None:

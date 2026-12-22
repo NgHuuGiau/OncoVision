@@ -1,257 +1,138 @@
-# OncoVision API Documentation
+# OncoVision API
 
-## Overview
+Web API dùng FastAPI, chỉ chạy qua Docker Compose (xem [Docker](docker_deployment.md)).
 
-OncoVision provides a REST API for medical image analysis via FastAPI. The API is accessible at `/api/v1/` endpoints.
+- **Base URL**: `http://127.0.0.1:8000`
+- **Auth**: session cookie `oncovision_session` (8 giờ) + CSRF token cho mọi request ghi.
+- **Vai trò**: `admin` > `clinician` (staff) > `viewer` (chỉ đọc).
+- **Lỗi JSON**: `{"ok": false, "detail": "..."}` kèm HTTP status tương ứng.
 
-**Base URL**: `http://localhost:8000` (development)
+## Xác thực & tài khoản
 
-**Authentication**: Session-based with CSRF protection. Most endpoints require login.
-
-## Authentication Endpoints
-
-### POST /login
-Login with username and password.
-- **Form data**: `username`, `password`, `csrf_token`
-- **Response**: Redirect to `/` on success, error on failure
-
-### POST /logout
-Logout current user. Clears session.
-
-### GET /forgot-password
-Show password recovery form.
-
-### POST /forgot-password/request
-Request password recovery email.
-- **Form data**: `email`, `csrf_token`
-
-### POST /forgot-password
-Reset password with recovery code.
-- **Form data**: `recovery_code`, `new_password`, `confirm_password`, `csrf_token`
-
-## Medical Analysis Endpoints
-
-### POST /api/v1/analyze
-Upload and analyze a medical image.
-- **Content-Type**: `multipart/form-data`
-- **Form data**:
-  - `file`: Image file (JPG, PNG, DICOM, NIfTI)
-  - `target_key`: Cancer target (e.g., `brain`, `liver`, `lung`)
-  - `csrf_token`: CSRF token from session
-- **Response**: JSON with analysis results
-- **Max file size**: 200MB
-
-### GET /api/v1/status
-Get medical system status (model availability, hardware info).
-- **Response**: JSON with system status
-
-### GET /api/v1/cancers
-List available cancer screening targets.
-- **Response**: JSON list of cancer targets with modality info
-
-### GET /api/v1/cases
-List medical cases for authenticated user.
-- **Response**: JSON list of cases
-
-### GET /api/v1/cases/{case_id}
-Get a specific case by ID.
-- **Response**: JSON with case details
-
-### GET /api/v1/cases/{case_id}/pdf
-Export case report as PDF.
-- **Response**: PDF file
-
-### GET /api/v1/cases/{case_id}/export
-Export case data as JSON.
-- **Response**: JSON with case data
-
-### DELETE /api/v1/cases/{case_id}
-Delete a case.
-- **Response**: 200 on success
-
-## Chat Endpoints
-
-### POST /api/v1/chat
-Send a message to the medical chat service.
-- **Content-Type**: `application/json`
-- **Body**: `{"message": "your message", "image_path": "optional/path"}`
-- **Response**: JSON with chat response
-
-### GET /api/v1/chat/history
-Get chat history for authenticated user.
-- **Query params**: `limit` (default 50), `offset` (default 0)
-- **Response**: JSON list of chat messages
-
-### DELETE /api/v1/chat/history
-Delete chat history.
-- **Response**: 200 on success
-
-## Health & System
-
-### GET /healthz
-Health check endpoint. No authentication required.
-- **Response**: `{"status": "ok"}`
-
-### GET /openapi.json
-OpenAPI schema (development only).
-
-### GET /docs
-Swagger UI (development only).
-
-### GET /redoc
-ReDoc UI (development only).
-
-## Error Responses
-
-| Status Code | Meaning |
-|---|---|
-| 400 | Bad request (invalid file, missing params) |
-| 401 | Unauthorized (not logged in) |
-| 403 | Forbidden (CSRF token mismatch) |
-| 404 | Not found |
-| 413 | File too large (>200MB) |
-| 500 | Internal server error |
-
-## Rate Limiting
-
-- Max concurrent analyses: 1 (configurable via `ONCOVISION_MAX_CONCURRENT_ANALYSIS`)
-- Max upload size: 200MB
-- Max form size: 1MB
-
-## Environment Variables
-
-| Variable | Default | Description |
+| Method | Path | Ghi chú |
 |---|---|---|
-| `ONCOVISION_ENV` | `development` | Environment (development/production) |
-| `ONCOVISION_MAX_CONCURRENT_ANALYSIS` | `1` | Max concurrent analysis threads |
-| `ONCOVISION_ALLOW_DEFAULT_ADMIN` | `` | Allow default admin in production |
-| `ONCOVISION_LOG_FORMAT` | `` | Log format (`json` for structured logging) |
-| `ONCOVISION_DB_PATH` | `output/onco.db` | Database path |
+| GET | `/login` | Trang đăng nhập, form có `csrf_token` |
+| POST | `/login` | Form `username`, `password`, `csrf_token` → 303 về `/`, hoặc 401 |
+| POST | `/logout` | Xóa session → 303 về `/login` (cần CSRF) |
+| GET/POST | `/forgot-password` | Yêu cầu và đặt lại mật khẩu bằng mã khôi phục |
+| POST | `/forgot-password/request` | Gửi mã khôi phục qua email |
+| GET/POST | `/change-credentials` | Bắt buộc khi tài khoản cần đổi thông tin đăng nhập |
+| GET | `/admin/users` | Quản lý tài khoản (admin) |
+| POST | `/admin/users/create` | Tạo tài khoản (admin) |
+| POST | `/admin/users/{user_id}/update` | Sửa vai trò / trạng thái / mật khẩu (admin) |
 
-## CSRF Protection
+Đăng nhập sai nhiều lần bị khóa tạm 15 phút (HTTP 429). Admin đầu tiên được tạo bằng CLI `python -m app.web_auth create-admin`.
 
-Tất cả các yêu cầu POST/PUT/DELETE đều yêu cầu CSRF token để bảo vệ chống lại tấn công Cross-Site Request Forgery.
+## Ca bệnh & phân tích
 
-### Cách lấy CSRF token
+| Method | Path | Quyền | Mô tả |
+|---|---|---|---|
+| GET | `/api/status` | đăng nhập | Trạng thái hệ thống y khoa |
+| POST | `/api/upload` | admin, clinician | Upload ảnh/video y khoa (multipart `file`), tối đa 200MB |
+| POST | `/api/analyze` | admin, clinician | Phân tích: `image_path`, `target_key`, `modality`, `patient_code`, `user_prompt`, ... |
+| GET | `/api/cases` | đăng nhập | Danh sách ca được xem |
+| GET | `/api/cases/{case_id}` | đăng nhập | Chi tiết ca |
+| GET | `/api/cases/{case_id}/image` | đăng nhập | Ảnh của ca |
+| GET | `/api/cases/{case_id}/pdf` | đăng nhập | Báo cáo PDF |
+| POST | `/api/cases/{case_id}/assign` | admin | Gán ca cho bác sĩ |
+| POST | `/api/cases/{case_id}/review` | clinician | Gửi kết quả duyệt |
+| POST | `/api/cases/{case_id}/approve` | admin | Duyệt ca |
+| POST | `/api/cases/{case_id}/link-patient` | admin | Liên kết ca với bệnh nhân |
+| GET | `/api/public/cases/{public_code}` | viewer | Ca công khai (không dữ liệu định danh) |
+| GET | `/api/public/cases/{public_code}/pdf` | viewer | PDF ca công khai |
+| GET | `/api/clinicians`, `/api/viewers` | admin | Danh sách người dùng theo vai trò |
 
-1. **GET /login** — Trang đăng nhập trả về CSRF token trong form hidden field:
-   ```html
-   <input type="hidden" name="csrf_token" value="...">
-   ```
+Target/modality phải nằm trong allow-list cấu hình; giá trị ngoài allow-list trả 400. Allow-list chỉ là danh mục hợp lệ, không có nghĩa runtime đã sẵn sàng phân tích.
 
-2. **Sau khi đăng nhập thành công** — Trang chủ (`/`) trả về CSRF token trong meta tag:
-   ```html
-   <meta name="csrf-token" content="...">
-   ```
+## Hội thoại, cài đặt & tiện ích
 
-### Cách sử dụng CSRF token
+| Method | Path | Quyền | Mô tả |
+|---|---|---|---|
+| GET | `/api/conversations` | admin | Danh sách hội thoại |
+| GET | `/api/conversations/{conv_id}` | admin | Chi tiết hội thoại |
+| POST | `/api/conversations/{conv_id}/messages` | admin | Thêm tin nhắn |
+| DELETE | `/api/conversations/{conv_id}` | admin | Xóa hội thoại |
+| GET/POST | `/api/settings` | đăng nhập | Đọc / lưu cấu hình |
+| GET | `/api/anatomy/targets` | công khai | Danh sách target cho viewer 3D |
+| GET | `/api/anatomy/organs?target=...&lang=vi` | công khai | Cơ quan cần highlight |
+| GET | `/api/crop?image_path=...&bbox=...` | admin | Ảnh crop từ file trong `output/` |
+| GET | `/output/{file_path}` | admin | Tải file trong `output/` |
 
-**Cách 1: Truyền qua header `X-CSRF-Token`** (khuyến nghị cho API calls):
+## Health & hệ thống
+
+| Method | Path | Ghi chú |
+|---|---|---|
+| GET | `/healthz`, `/health` | Không cần đăng nhập, `{"status": "ok"}` |
+| GET | `/v1/models` | Không cần đăng nhập, danh sách model khả dụng |
+| GET | `/openapi.json`, `/docs`, `/redoc` | Chỉ môi trường development |
+
+## CSRF
+
+Mọi POST/DELETE cần token khớp `session["csrf_token"]`:
+
+- Header `X-CSRF-Token` (khuyến nghị cho API).
+- Form field `csrf_token` chỉ chấp nhận ở `/logout`, `/admin/users/create`, `/admin/users/{user_id}/update`.
+
+Token có trong `<meta name="csrf-token" content="...">` và form hidden field; token đổi sau mỗi lần đăng nhập nên phải lấy lại từ trang `/`.
+
 ```python
+import re
 import requests
 
 session = requests.Session()
+base = "http://127.0.0.1:8000"
 
-# Bước 1: Lấy CSRF token từ trang login
-login_page = session.get("http://localhost:8000/login")
-import re
-csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', login_page.text)
-csrf_token = csrf_match.group(1)
-
-# Bước 2: Đăng nhập với CSRF token
-session.post("http://localhost:8000/login", data={
-    "username": "admin",
-    "password": "Admin@123456",
-    "csrf_token": csrf_token
-})
-
-# Bước 3: Lấy CSRF token mới sau khi đăng nhập
-main_page = session.get("http://localhost:8000/")
-csrf_match = re.search(r'name="csrf-token" content="([^"]+)"', main_page.text)
-csrf_token = csrf_match.group(1)
-
-# Bước 4: Upload file với CSRF token trong header
-with open("scan.png", "rb") as f:
-    resp = session.post(
-        "http://localhost:8000/api/upload",
-        files={"file": ("scan.png", f, "image/png")},
-        headers={"X-CSRF-Token": csrf_token}
-    )
-    print(resp.json())
-
-# Bước 5: Analyze với CSRF token
-resp = session.post(
-    "http://localhost:8000/api/analyze",
-    data={
-        "image_path": "output/web_uploads/...",
-        "target_key": "lung",
-        "csrf_token": csrf_token
-    },
-    headers={"X-CSRF-Token": csrf_token}
-)
-print(resp.json())
-```
-
-**Cách 2: Truyền qua form field `csrf_token`**:
-```python
-session.post(
-    "http://localhost:8000/api/conversations",
-    data={"csrf_token": csrf_token}
-)
-```
-
-### Lưu ý quan trọng
-
-- CSRF token được lưu trong session cookie và thay đổi sau mỗi lần đăng nhập.
-- Sau khi đăng nhập thành công, luôn lấy lại CSRF token mới từ trang chủ.
-- Một số endpoint đặc biệt (`/logout`, `/admin/users/create`, `/admin/users/{id}/update`) cho phép truyền CSRF token qua form field thay vì header.
-- Nếu nhận được lỗi `403 Forbidden` với thông báo "CSRF token không hợp lệ", hãy lấy lại token mới.
-
-## Example Usage
-
-```python
-import requests
-import re
-
-session = requests.Session()
-base = "http://localhost:8000"
-
-# Bước 1: Lấy CSRF token từ trang login
 login_page = session.get(f"{base}/login")
-csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', login_page.text)
-csrf_token = csrf_match.group(1)
+csrf = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', login_page.text).group(1)
+session.post(f"{base}/login", data={"username": "<user>", "password": "<password>", "csrf_token": csrf})
 
-# Bước 2: Đăng nhập
-session.post(f"{base}/login", data={
-    "username": "admin",
-    "password": "Admin@123456",
-    "csrf_token": csrf_token
-})
-
-# Bước 3: Lấy CSRF token mới sau đăng nhập
 main_page = session.get(f"{base}/")
-csrf_match = re.search(r'name="csrf-token" content="([^"]+)"', main_page.text)
-csrf_token = csrf_match.group(1)
+csrf = re.search(r'name="csrf-token" content="([^"]+)"', main_page.text).group(1)
 
-# Bước 4: Upload ảnh
 with open("scan.png", "rb") as f:
-    resp = session.post(
+    upload = session.post(
         f"{base}/api/upload",
         files={"file": ("scan.png", f, "image/png")},
-        headers={"X-CSRF-Token": csrf_token}
-    )
-    upload = resp.json()
-    print(f"Upload ID: {upload['upload_id']}")
+        headers={"X-CSRF-Token": csrf},
+    ).json()
 
-# Bước 5: Phân tích
-resp = session.post(
+analyze = session.post(
     f"{base}/api/analyze",
-    data={
-        "image_path": upload["stored_path"],
-        "target_key": "lung",
-        "csrf_token": csrf_token
-    },
-    headers={"X-CSRF-Token": csrf_token}
-)
-print(resp.json())
+    data={"image_path": upload["stored_path"], "target_key": "brain", "modality": "mri"},
+    headers={"X-CSRF-Token": csrf},
+).json()
 ```
+
+## Mã lỗi
+
+| Status | Ý nghĩa |
+|---|---|
+| 400 | Request sai: thiếu tham số, file/định dạng không hợp lệ, target/modality ngoài allow-list |
+| 401 | Chưa đăng nhập / phiên hết hạn (API trả header `X-Login-Required: true`) |
+| 403 | Sai CSRF, sai vai trò, hoặc viewer thực hiện thao tác ghi |
+| 404 | Không tìm thấy |
+| 411 | Thiếu `Content-Length` khi upload |
+| 413 | Vượt dung lượng (upload > 200MB, form > 1MB) |
+| 429 | Đang phân tích ca khác (1 ca đồng thời) hoặc đăng nhập bị khóa tạm |
+| 500 | Lỗi server |
+
+## Biến môi trường quan trọng
+
+| Biến | Mặc định | Mô tả |
+|---|---|---|
+| `ONCOVISION_ENV` | development | `production` tắt `/docs`, bắt buộc session secret |
+| `ONCOVISION_SESSION_SECRET` | sinh ngẫu nhiên | Bắt buộc ở production, tối thiểu 32 ký tự |
+| `ONCOVISION_COOKIE_SECURE` | `0` | `1` khi phục vụ qua HTTPS |
+| `ONCOVISION_PORT` | `8000` | Cổng host bind (loopback) |
+| `ONCOVISION_HOST` | `127.0.0.1` | Bind address trong container |
+| `ONCOVISION_MAX_CONCURRENT_ANALYSIS` | `1` | Số ca phân tích song song |
+| `ONCOVISION_DB_PATH` | `output/onco.db` | Đường dẫn SQLite |
+| `ONCOVISION_LOG_FORMAT` | `` | `json` để bật log JSON |
+
+Chi tiết đầy đủ xem `.env.example`.
+
+## Hành vi cần biết
+
+- `/api/upload` chỉ nhận file khớp cả extension và magic bytes; ảnh không nhận diện được vẫn trả 200 với `detected_target: null` để UI báo "không thấy nhóm ung thư".
+- `/api/analyze` không tự xác minh modality từ nội dung ảnh; người dùng chịu trách nhiệm chọn đúng.
+- Kết quả chỉ hỗ trợ sàng lọc/nghiên cứu, không thay thế chẩn đoán của bác sĩ.

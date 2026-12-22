@@ -203,6 +203,36 @@ class WebAuthTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 401)
         self.assertEqual(self.client.get("/api/cases").status_code, 401)
 
+    def test_login_rejects_invalid_csrf_token(self) -> None:
+        anonymous = TestClient(web_app.app, follow_redirects=False)
+        page = anonymous.get("/login")
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        response = anonymous.post(
+            "/login",
+            data={"username": "admin01", "password": "wrong", "csrf_token": f"{token}-invalid"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.auth_db.login_locked("admin01", "testclient"))
+
+    def test_login_route_locks_after_five_failed_attempts(self) -> None:
+        anonymous = TestClient(web_app.app, follow_redirects=False)
+        for _ in range(5):
+            page = anonymous.get("/login")
+            token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+            response = anonymous.post(
+                "/login",
+                data={"username": "admin01", "password": "wrong", "csrf_token": token},
+            )
+            self.assertEqual(response.status_code, 401)
+
+        page = anonymous.get("/login")
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        locked = anonymous.post(
+            "/login",
+            data={"username": "admin01", "password": "AdminPassword123!", "csrf_token": token},
+        )
+        self.assertEqual(locked.status_code, 429)
+
     def test_authenticated_responses_include_security_headers(self) -> None:
         response = self.client.get("/api/status")
         self.assertEqual(response.status_code, 200)

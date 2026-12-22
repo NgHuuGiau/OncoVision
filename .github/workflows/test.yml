@@ -55,8 +55,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: requirements/requirements.txt
+
+      - name: Install uv
+        run: python -m pip install uv==0.13.1
+
+      - name: Verify pip-compatible lock export
+        run: |
+          uv export --format requirements.txt --locked --extra dev --output-file requirements/requirements.lock
+          git diff --exit-code -- requirements/requirements.lock
 
       - name: Prepare log folder
         run: |
@@ -65,67 +71,28 @@ jobs:
       - name: Install system dependencies (Ubuntu)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y \
-            libglib2.0-0 libsm6 libxext6 libxrender-dev \
-            libgl1-mesa-glx libglib2.0-0 \
-            ffmpeg portaudio19-dev \
-            || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            libglib2.0-0 libsm6 libxext6 libxrender1 libgl1 \
+            ffmpeg portaudio19-dev
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip setuptools wheel --timeout 60
-
-          # Loại bỏ pyaudio (Windows-only) khi cài đặt
-          python -c "
-          from pathlib import Path
-          lines = Path('requirements/requirements.txt').read_text(encoding='utf-8').splitlines()
-          filtered = [line for line in lines if not line.lstrip().startswith('#') and 'pyaudio' not in line.lower()]
-          Path('ci-logs/requirements-ci.txt').write_text('\n'.join(filtered) + '\n', encoding='utf-8')
-          "
-
-          python -m pip install --prefer-binary --timeout 60 -r ci-logs/requirements-ci.txt
-
-          # Install dev dependencies for testing
-          python -c "
-          import pathlib, subprocess, sys
-          dev_req = pathlib.Path('requirements/requirements-dev.txt')
-          if dev_req.exists():
-              subprocess.run([sys.executable, '-m', 'pip', 'install', '--prefer-binary', '--timeout', '60', '-r', str(dev_req)], check=False)
-          "
+        run: uv sync --locked --extra dev --no-install-project
 
       - name: Compile Python sources
-        run: |
-          python -m compileall . || echo "Some files failed to compile (non-fatal)"
+        run: uv run --locked --extra dev python -m compileall app core medical utils config scripts entrypoints
 
       - name: Lint with Ruff
-        run: |
-          ruff check . --ignore E402
+        run: uv run --locked --extra dev ruff check . --ignore E402
 
       - name: Type check with mypy
-        run: |
-          mypy medical utils entrypoints --exclude app/chat_ui --ignore-missing-imports --follow-imports=skip --allow-untyped-defs --allow-incomplete-defs --allow-untyped-calls --no-warn-return-any
+        run: uv run --locked --extra dev mypy medical utils entrypoints --exclude app/chat_ui --ignore-missing-imports --follow-imports=skip --allow-untyped-defs --allow-incomplete-defs --allow-untyped-calls --no-warn-return-any
 
       - name: Smoke check
-        run: |
-          python -c "
-          import pathlib, subprocess, sys
-          p = pathlib.Path('entrypoints/run_smoke.py')
-          if p.exists():
-              result = subprocess.run([sys.executable, str(p), '--ci-safe', '--stop-on-fail'], check=False)
-              sys.exit(result.returncode)
-          else:
-              print('Skipped: entrypoints/run_smoke.py not found')
-          "
+        run: uv run --locked --extra dev python entrypoints/run_smoke.py --ci-safe --stop-on-fail
 
-      - name: Run unit tests with coverage
-        run: |
-          python -m pytest tests/ -v --cov=medical --cov=core --cov=utils --cov=app --cov-report=term-missing --cov-report=xml --ignore=tests/integration/ -q
-        continue-on-error: true
-
-      - name: Run integration tests
-        run: |
-          python -m pytest tests/integration/ -v --ignore=tests/integration/test_clinical_validation.py -q
-        continue-on-error: true
+      - name: Run full test suite with coverage
+        run: uv run --locked --extra dev python -m pytest tests/ -q --cov=app --cov=core --cov=medical --cov=utils --cov=config --cov=scripts --cov=entrypoints --cov-report=term-missing --cov-report=xml -o asyncio_default_fixture_loop_scope=function
 
       - name: Upload coverage report
         if: always()

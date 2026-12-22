@@ -1,104 +1,42 @@
-# Scripts OncoVision
+# Scripts được hỗ trợ
 
-> **Cập nhật 2026-11-13**: Scripts đã được phân loại theo mục đích. Các script debug one-off nên được xóa sau khi không còn cần.
+Tài liệu này chỉ mô tả tiện ích được theo dõi và sử dụng trong luồng dự án. Các script local bị Git-ignore, exploratory hoặc nằm trong thư mục archive không phải API được hỗ trợ; không chạy script tải/thu thập dữ liệu cũ.
 
-## 📋 Phân loại Scripts
+## Entrypoints chính
 
-### ✅ Production (Sử dụng thường xuyên)
-
-| Script | Mô tả |
+| Nhu cầu | Lệnh |
 |---|---|
-| `fetch_model.py` | Tải model từ HuggingFace/GitHub, kiểm tra SHA256, đặt đúng vị trí |
-| `import_foreign_model.py` | Import model từ bên ngoài vào hệ thống |
-| `organize_models.py` | Tổ chức lại thư mục model theo cấu trúc chuẩn |
+| Kiểm tra hệ thống và readiness | `python entrypoints/run_doctor.py --skip-camera-check` |
+| Kiểm tra preflight nhẹ | `python entrypoints/run_smoke.py` |
+| Xem trạng thái medical runtime | `python entrypoints/run_medical.py status` |
+| Chạy test | `python -m pytest -q` |
+| Build desktop | `python scripts/setup_build.py build_exe` |
 
-**Ví dụ:**
-```bash
-# Tải tất cả model có sẵn trong catalog
-python scripts/fetch_model.py --all
+Doctor có thể probe/deserialise checkpoint đã qua admission; chỉ dùng với artifact đáng tin cậy. Smoke/doctor pass không chứng minh chất lượng hoặc hiệu lực y khoa.
 
-# Xem trạng thái model
-python scripts/fetch_model.py --status
+## Model và network
 
-# Tải model cụ thể
-python scripts/fetch_model.py owner/repo --file model.pt --target lung --kind classifier --modality ct
+- Chủ dự án tự cung cấp model; không có workflow tải checkpoint từ Hugging Face, GitHub hay server khác.
+- `scripts/fetch_model.py` chỉ còn compatibility entrypoint để báo chức năng tải đã tắt. Lệnh `--all` và `--dry-run` đều kết thúc với lỗi rõ ràng, không gọi mạng.
+- Năm YOLO11 (`n/s/m/l/x`) là file local tổng quát; không dùng như model ung thư và không đóng gói vào Git/Docker.
+- Các file trong `requirements/` là dependencies phần mềm. Cài package có thể liên hệ package index, không tải checkpoint.
+- Không tải, copy, đổi tên, ghi đè hay move model tự động. Catalog private được chọn bằng `ONCOVISION_MODEL_CATALOG` và phải lưu local.
 
-# Import model từ file local
-python scripts/import_foreign_model.py --source path/to/model.pt --target brain --kind classifier
+## Kiểm tra hash local trên PowerShell
+
+Để tính hash cho **một file do bạn chọn**, không nạp checkpoint:
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath 'models\pretrained\yolo11n.pt'
 ```
 
-### 🔧 Development (Phát triển)
+Hash chỉ định danh byte; không xác minh nguồn, license, kiến trúc, nhãn hoặc độ chính xác. Không dán hash/path nhạy cảm vào issue công khai.
 
-| Script | Mô tả |
-|---|---|
-| `train_modality_classifier.py` | Train classifier nhận diện modality |
-| `train_modality_fixed.py` | Phiên bản sửa lỗi |
-| `train_modality_simple.py` | Phiên bản đơn giản để test |
-| `generate_volume_models.py` | Generate model 3D volume |
-| `generate_volumes.py` | Generate volume data |
-| `generate_volumes_v2.py` | Phiên bản 2 generate volume |
+## Cấu trúc
 
-> **Lưu ý**: Dự án chỉ suy luận (inference-only). Training phải được thực hiện bên ngoài.
+- `entrypoints/`: lệnh CLI/server.
+- `scripts/setup_build.py`: cấu hình build desktop.
+- `scripts/fetch_model.py`: command legacy bị vô hiệu hóa, không phải downloader.
+- Các script user-local bị ignore không được thống kê ở đây, không được đóng gói hoặc tự động chạy.
 
-### 🔍 Debug (Tạm thời — nên xóa sau)
-
-| Script | Mô tả | Trạng thái |
-|---|---|---|
-| `check_models.py` | Kiểm tra trạng thái model | ⚠️ Có thể thay bằng `fetch_model.py --status` |
-| `check_models2.py` | Phiên bản 2 | ⚠️ Duplicate |
-| `check_models_full.py` | Kiểm tra đầy đủ | ⚠️ Có thể thay bằng `fetch_model.py --status` |
-| `check_modalities.py` | Kiểm tra modality | ⚠️ Tạm thời |
-| `check_password.py` | Kiểm tra password | ⚠️ Tạm thời |
-| `check_status.py` | Kiểm tra trạng thái | ⚠️ Có thể thay bằng `run_doctor.py` |
-| `check_users.py` | Kiểm tra user | ⚠️ Tạm thời |
-| `get_modalities.py` | Lấy danh sách modality | ⚠️ Tạm thời |
-| `probe_liver.py` | Probe liver model | ⚠️ Tạm thời |
-| `probe_liver2.py` | Phiên bản 2 | ⚠️ Duplicate |
-
-### 📦 Deploy (HuggingFace search)
-
-| Script | Mô tả |
-|---|---|
-| `deploy/download_more_models.py` | Tải thêm model |
-| `deploy/hf_search_broad_missing.py` | Tìm model thiếu |
-| `deploy/hf_search_detectors.py` | Tìm detector |
-| `deploy/search_more_*.py` | Tìm kiếm model |
-
-### 🛠️ Maintenance
-
-| Script | Mô tả |
-|---|---|
-| `maintenance/convert_batch1.py` | Convert model |
-| `maintenance/test_new_models.py` | Test model mới |
-
-### 🪟 Windows-only (PowerShell)
-
-| Script | Mô tả |
-|---|---|
-| `cleanup_main.ps1` | Dọn dẹp output |
-| `create_dist.ps1` | Tạo distribution |
-| `deploy_production.ps1` | Deploy production |
-
-> **Lưu ý**: Các script PowerShell chỉ chạy trên Windows. Dùng Docker cho cross-platform.
-
-## 🗑️ Scripts đã gộp (có thể xóa)
-
-Các script sau đã được gộp vào `fetch_model.py` hoặc `run_smoke.py`:
-
-- `download_all_models.py` → `fetch_model.py --all`
-- `download_models.py` → `fetch_model.py --all`
-- `download_missing_models.py` → `fetch_model.py --all`
-- `download_volume_models.py` → `fetch_model.py --all`
-- `download_final_*.py` → `fetch_model.py --all`
-- `final_summary.py` → `fetch_model.py --status`
-- `summary_models.py` → `fetch_model.py --status`
-- `verify_full_pipeline.py` → `run_smoke.py`
-
-## 📊 Thống kê
-
-- **Production**: 3 scripts
-- **Development**: 6 scripts
-- **Debug**: 10 scripts (nên dọn dẹp)
-- **Deploy**: 7 scripts
-- **Maintenance**: 2 scripts
-- **Tổng**: ~28 scripts (mục tiêu: giảm xuống ≤15)
+Không có lệnh commit/push trong quy trình scripts này.

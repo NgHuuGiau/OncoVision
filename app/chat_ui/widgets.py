@@ -9,12 +9,13 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRectF,
+    QSize,
     Qt,
     QTimer,
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPalette, QPixmap, QTextOption
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QTextOption
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -66,12 +68,15 @@ class TypingIndicator(QWidget):
 
 
 class HistoryItemWidget(QFrame):
+    delete_requested = Signal()
+
     def __init__(
         self,
         title: str,
         subtitle: str,
         *,
         icon_pixmap: QPixmap | None = None,
+        delete_icon: QIcon | None = None,
         selected: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -103,6 +108,19 @@ class HistoryItemWidget(QFrame):
         text_layout.addWidget(subtitle_label)
 
         layout.addLayout(text_layout, 1)
+
+        self.delete_button = QToolButton()
+        self.delete_button.setObjectName("HistoryDeleteButton")
+        self.delete_button.setCursor(Qt.PointingHandCursor)
+        self.delete_button.setToolTip("Xoá trò chuyện")
+        self.delete_button.setAutoRaise(True)
+        self.delete_button.setFixedSize(24, 24)
+        if delete_icon is not None:
+            self.delete_button.setIcon(delete_icon)
+            self.delete_button.setIconSize(QSize(15, 15))
+        self.delete_button.clicked.connect(self.delete_requested)
+        layout.addWidget(self.delete_button, 0, Qt.AlignVCenter)
+
         self.setFixedHeight(68)
 
 

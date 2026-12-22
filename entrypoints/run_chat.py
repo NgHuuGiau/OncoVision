@@ -9,6 +9,10 @@ _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
+from utils.env_loader import load_dotenv_file
+
+load_dotenv_file()
+
 from app.chat_ui.cli import build_chat_arg_parser
 from app.chat_ui.paths import get_chat_capture_dir
 from app.chat_ui.web_desktop_window import launch_web_desktop

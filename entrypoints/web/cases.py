@@ -49,6 +49,13 @@ def register_cases_routes(app):
             raise HTTPException(status_code=403, detail="Bạn không được phân quyền xem ca bệnh này.")
         return {"ok": True, "case": _case_summary(record)}
 
+    @app.delete("/api/cases/{case_id}", dependencies=[ADMIN_REQUIRED])
+    def delete_case(case_id: int):
+        deleted, deleted_paths = get_case_db().delete_case_with_files(case_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Không tìm thấy ca bệnh.")
+        return {"ok": True, "deleted_files": len(deleted_paths)}
+
     @app.get("/api/clinicians", dependencies=[ADMIN_REQUIRED])
     def list_clinicians():
         return {"ok": True, "clinicians": [

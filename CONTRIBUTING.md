@@ -1,6 +1,8 @@
 # Contributing to OncoVision
 
-Cảm ơn bạn đã quan tâm đến OncoVision! Hướng dẫn này giúp bạn đóng góp vào dự án.
+Cảm ơn bạn đã quan tâm đến OncoVision! Đây là hướng dẫn phát triển local cho hệ thống phần mềm; checkpoint và dữ liệu model do chủ dự án tự cung cấp, không chia sẻ công khai.
+
+> Không đưa checkpoint, catalog private, dữ liệu bệnh nhân, output hoặc secrets vào Git/Docker image/dịch vụ ngoài. Quy trình dưới đây không yêu cầu commit hay push.
 
 ## Code of Conduct
 
@@ -10,11 +12,11 @@ Cảm ơn bạn đã quan tâm đến OncoVision! Hướng dẫn này giúp bạ
 
 ## Development Setup
 
-### 1. Clone repository
-```bash
-git clone https://github.com/your-org/OncoVision.git
-cd OncoVision
-```
+Web UI cho trình duyệt chỉ được khởi chạy qua Docker Compose theo [hướng dẫn triển khai](docs/docker_deployment.md). Môi trường Python bên dưới phục vụ test, lint, CLI và phát triển desktop; Chat Desktop có server nhúng loopback riêng khi được mở chủ động, không thuộc dịch vụ Docker.
+
+### 1. Mở working copy được cấp quyền
+
+Lấy source qua kênh riêng do chủ dự án quản lý; không dùng URL/repository công khai làm nơi lưu model hoặc dữ liệu. Mở terminal tại thư mục gốc `OncoVision`.
 
 ### 2. Create virtual environment
 ```bash
@@ -35,6 +37,8 @@ pip install -r requirements/requirements.txt
 pip install -r requirements/requirements-dev.txt
 ```
 
+`requirements/` chứa dependency phần mềm, không phải checkpoint. Cài package có thể liên hệ package index; không chạy script tải model.
+
 ### 4. Setup database
 ```bash
 # Initialize database (automatic on first run)
@@ -50,8 +54,8 @@ pytest --cov=medical --cov=app --cov-report=term-missing
 
 ## Code Style
 
-- **Formatter**: Ruff format (config in `config/ruff.toml`)
-- **Linter**: Ruff (config in `config/ruff.toml`)
+- **Formatter**: Ruff format (config trong `ruff.toml`/`pyproject.toml`)
+- **Linter**: Ruff (config trong `ruff.toml`/`pyproject.toml`)
 - **Type checking**: mypy
 - **Line length**: 120 characters
 
@@ -67,41 +71,12 @@ ruff check .
 mypy medical/ app/ core/
 ```
 
-## Commit Messages
+## Kiểm tra local trước khi bàn giao
 
-Viết commit message bằng tiếng Việt, theo format:
-```
-<loại>: <tiêu đề ngắn gọn>
-
-<Mô tả chi tiết nếu cần>
-
-Loại:
-- feat: Tính năng mới
-- fix: Sửa lỗi
-- refactor: Refactor code
-- docs: Tài liệu
-- test: Test
-- chore: Bảo trì
-```
-
-Ví dụ:
-```
-feat: thêm preprocessor cho colonoscopy
-
-Thêm tiền xử lý riêng cho nội soi đại tràng:
-- Loại bỏ bọt khí
-- Tăng contrast cho polyp
-- Normalization đặc biệt
-```
-
-## Pull Request Process
-
-1. Fork repository
-2. Tạo branch mới từ `main`
-3. Thực hiện thay đổi
-4. Chạy test và quality checks
-5. Push và tạo Pull Request
-6. Đợi review từ maintainer
+1. Xem diff và xác nhận chỉ chứa thay đổi được yêu cầu.
+2. Chạy test/lint/type-check phù hợp.
+3. Kiểm tra `git status` để bảo đảm checkpoint, catalog private, `.env`, dữ liệu và output không bị thêm vào source.
+4. Commit/push là quyết định riêng của chủ dự án; hướng dẫn này không tự thực hiện các thao tác remote.
 
 ## Project Structure
 
@@ -114,10 +89,10 @@ OncoVision/
 ├── scripts/          # Automation scripts
 ├── tests/            # Test suite
 ├── config/           # Configuration files
-├── models/           # Pretrained models
+├── models/           # Catalog/hướng dẫn; checkpoint và catalog private chỉ local
 ├── docs/             # Documentation
 ├── alembic/          # Database migrations
-└── web_app.py        # Web app entry point
+└── entrypoints/web_app.py  # Web app entry point
 ```
 
 ## Adding a New Cancer Target
@@ -133,9 +108,9 @@ CancerScreeningTarget(
 )
 ```
 
-2. Đặt model vào `models/pretrained/cancers/new_cancer/`
+2. Đặt checkpoint do chủ dự án cung cấp vào `models/pretrained/cancers/new_cancer/<modality>/` (không Git-track)
 
-3. Cập nhật `models/model_catalog.json`
+3. Cập nhật catalog private local `models/model_catalog.local.json`; không thêm provenance/metadata riêng vào catalog dùng chung
 
 4. Thêm test vào `tests/`
 
@@ -146,11 +121,9 @@ CancerScreeningTarget(
 python entrypoints/run_chat.py
 ```
 
-### Web App
-```bash
-python entrypoints/web_app.py
-# Access at http://localhost:8000
-```
+### Web server (Docker Compose)
+
+Làm theo [hướng dẫn Docker](docs/docker_deployment.md) để cấu hình `.env`, chạy Compose và truy cập Web UI. Không khởi chạy `entrypoints/web_app.py` trực tiếp.
 
 ### CLI Medical Analysis
 ```bash

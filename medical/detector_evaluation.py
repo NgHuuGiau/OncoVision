@@ -63,13 +63,17 @@ def evaluate_detector(
     iou: float = 0.5,
     imgsz: int = 640,
 ) -> dict[str, Any]:
-    from ultralytics import YOLO
-
     root = Path(data_dir)
     images_dir, _labels_dir, images = _validate_layout(root)
     label_files = [root / "labels" / f"{image.stem}.txt" for image in images]
 
-    model = YOLO(str(model_path))
+    local_model_path = Path(model_path)
+    if not local_model_path.is_file():
+        raise FileNotFoundError(f"Checkpoint local không tồn tại: {local_model_path}")
+
+    from ultralytics import YOLO
+
+    model = YOLO(str(local_model_path.resolve()))
     names = _dataset_class_names(model, label_files)
     with tempfile.TemporaryDirectory() as tmp:
         yaml_path = Path(tmp) / "dataset.yaml"

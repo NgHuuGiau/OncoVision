@@ -159,6 +159,7 @@ _DICOM_MODALITY_MAP: dict[str, str] = {
     "US": "Siêu âm",
     "PT": "PET",
     "MG": "Mammogram",
+    "ES": "Nội soi",
     "CR": "X-quang ngực",
     "DX": "X-quang ngực",
     "XA": "X-quang ngực",
@@ -355,7 +356,9 @@ def infer_medical_upload_context(path: str | Path) -> tuple[str | None, str | No
             # Generic modality từ pixel analysis: CT, MRI, Siêu âm, Nội soi, X-quang ngực
             generic_modalities = {"CT", "MRI", "Siêu âm", "Nội soi", "X-quang ngực", "PET/CT", "PET"}
             if modality not in generic_modalities:
-                target_key = _MODALITY_TO_TARGET_KEY[modality]
+                candidate = _MODALITY_TO_TARGET_KEY[modality]
+                if _target_supports_modality(candidate, modality):
+                    target_key = candidate
             # Nếu modality là generic, không fallback — trả về None để pipeline biết
             # Auto-detect sẽ dùng classifier-based detection thay vì guess từ modality
     
@@ -435,8 +438,10 @@ def infer_medical_upload_context_with_source(
                 "CT", "MRI", "Siêu âm", "Nội soi", "X-quang ngực", "PET/CT", "PET"
             }
             if modality not in generic_modalities:
-                target_key = _MODALITY_TO_TARGET_KEY[modality]
-                target_source = "modality_mapping"
+                candidate = _MODALITY_TO_TARGET_KEY[modality]
+                if _target_supports_modality(candidate, modality):
+                    target_key = candidate
+                    target_source = "modality_mapping"
 
     return target_key, modality, target_source, modality_source
 
@@ -556,10 +561,14 @@ def guess_modality_from_pixels(image_path: str | Path) -> str | None:
         if gray.size > 100:
             grad_x = np.abs(np.diff(gray, axis=1))
             grad_y = np.abs(np.diff(gray, axis=0))
-            float(np.mean(np.concatenate([grad_x.flatten(), grad_y.flatten()])))
+            grad_mean = float(np.mean(np.concatenate([grad_x.flatten(), grad_y.flatten()])))
         else:
-            pass
-        
+            grad_mean = 0.0
+
+        # Nhiễu ngẫu nhiên đồng nhất: gradient xấp xỉ hoặc vượt std.
+        if std_val > 0 and grad_mean > 0.7 * std_val:
+            return None
+
         # Histogram analysis
         hist, _ = np.histogram(gray, bins=256, range=(0, 255))
         hist_norm = hist.astype(float)
@@ -567,27 +576,35 @@ def guess_modality_from_pixels(image_path: str | Path) -> str | None:
         peak_ratio = float(hist_norm.max())
         float(hist_norm[:32].sum())
         float(hist_norm[224:].sum())
-        float(hist_norm[64:192].sum())
-        
+        mid_frac = float(hist_norm[64:192].sum())
+
         # === RULES (theo thứ tự ưu tiên) ===
         # Mỗi rule trả về modality chỉ khi điều kiện ĐỦ RÕ RÀNG.
         # Nếu không khớp rule nào → trả về None (không có fallback aggressive).
-        
-        # 1. Nội soi: đã kiểm tra ở trên (channel_diff > 50)
-        
-        # 2. X-ray: mean rất thấp, contrast cao, nhiều pixel đen
+
+        # 1. Nội soi: đã kiểm tra ở trên (channel_diff > 18)
+        # 2. Ảnh phẳng kiểu UI/screenshot: một màu chiếm gần hết histogram.
+        if peak_ratio > 0.7 and mid_frac < 0.1:
+            return None
+
+        # 3. Ultrasound: texture mịn, gradient thấp so với độ tương phản.
+        if 500 < local_var < 5000 and black_ratio < 0.15 and 40 < mean_val < 150 and grad_mean < 0.15 * std_val:
+            return "Siêu âm"
+
+        # 3b. Modality CNN (modality_classifier.pt) cho ảnh xám y khoa (CT/MRI/CXR).
+        cnn_modality, cnn_is_non_cancer = _predict_modality_with_cnn(source)
+        if cnn_is_non_cancer:
+            return None
+        if cnn_modality is not None:
+            return cnn_modality
+
+        # 4. X-ray: mean rất thấp, contrast cao, nhiều pixel đen
         if mean_val < 40 and std_val > 40 and black_ratio > 0.3:
             return "X-quang ngực"
-        
-        # 3. CT ảnh gốc (không preprocess): nhiều pixel đen nền, mean thấp
+
+        # 5. CT ảnh gốc (không preprocess): nhiều pixel đen nền, mean thấp
         if black_ratio > 0.3 and mean_val < 60:
             return "CT"
-        
-        # 4. Ultrasound: texture đặc trưng — local variance cao, std trung bình
-        #    Ảnh ultrasound thường có mean 40-120, std 20-60, local_var 500-5000
-        #    black_ratio thấp (< 0.15) vì ít pixel đen hoàn toàn
-        if 500 < local_var < 5000 and black_ratio < 0.15 and 40 < mean_val < 150:
-            return "Siêu âm"
         
         # 5. Ảnh đã preprocess (224x224) — std rất thấp + local_var rất thấp
         #    Đây là ảnh CT đã được resize và normalize
@@ -638,6 +655,46 @@ _PIXEL_MODALITY_TO_CATALOG: dict[str, list[str]] = {
 }
 
 
+_MODALITY_CNN_MAP: dict[str, tuple[str | None, str | None]] = {
+    "cxr": ("X-quang ngực", "lung"),
+    "chestct": ("CT ngực", "lung"),
+    "abdomenct": ("CT", None),
+    "headct": ("CT sọ não", "brain"),
+    "breastmri": ("MRI vú", "breast"),
+    "hand": (None, None),
+}
+
+
+def _predict_modality_with_cnn(image_path: str | Path) -> tuple[str | None, bool]:
+    """Dự đoán modality bằng modality_classifier.pt. Trả về (modality_label, is_non_cancer)."""
+    from medical.cancer_model_registry import CANCERS_DIR
+    from medical.cnn_classifier import load_cnn_classifier
+
+    model_path = CANCERS_DIR / "modality_classifier.pt"
+    if not model_path.is_file():
+        return None, False
+    try:
+        wrapper = load_cnn_classifier(model_path, use_cache=True)
+        preds = wrapper.predict(str(image_path), top_k=2)
+        if not preds:
+            return None, False
+        top = preds[0]
+        label = str(top.get("label", "")).strip().lower()
+        conf = float(top.get("confidence", 0.0))
+        probs = top.get("probabilities", {})
+        entropy = _compute_entropy(probs)
+        max_entropy = math.log2(len(probs)) if len(probs) > 1 else 1.0
+        n_ent = entropy / max_entropy if max_entropy > 0 else 1.0
+        if conf < 0.85 or n_ent > 0.45:
+            return None, False
+        if label == "hand":
+            return None, True
+        mapped = _MODALITY_CNN_MAP.get(label)
+        return (mapped[0], False) if mapped else (None, False)
+    except Exception:
+        return None, False
+
+
 # Ánh xạ modality → danh sách classifiers: (cancer_key, modality_label, relative_path)
 # Khi phát hiện modality, chỉ chạy các classifier trong nhóm đó
 _MODALITY_CLASSIFIERS: dict[str, list[tuple[str, str, str]]] = {
@@ -658,6 +715,7 @@ _MODALITY_CLASSIFIERS: dict[str, list[tuple[str, str, str]]] = {
     "Nội soi": [
         ("stomach", "Nội soi", "stomach/endoscopy/classifier.pt"),
         ("colorectal", "Nội soi đại tràng", "colorectal/colonoscopy/classifier.pt"),
+        ("cervical", "Ảnh soi cổ tử cung", "cervical/colposcopy/classifier.pt"),
     ],
     "Colposcopy": [
         ("cervical", "Ảnh soi cổ tử cung", "cervical/colposcopy/classifier.pt"),
@@ -684,8 +742,8 @@ _ALL_CLASSIFIERS.extend([
 # Ánh xạ class labels đặc trưng → cancer key
 _SPECIFIC_LABELS: set[str] = {
     # Brain
-    "glioma", "meningioma", "pituitary", "no_tumor",
-    "No Tumor", "Glioma", "Meningioma", "Pituitary",
+    "glioma", "meningioma", "pituitary",
+    "Glioma", "Meningioma", "Pituitary",
     # Colorectal
     "ADI", "BACK", "DEB", "LYM", "MUC", "MUS", "NORM", "STR", "TUM",
     # Cervical pap
@@ -750,7 +808,12 @@ def _guess_cancer_by_classifiers(image_path: str | Path) -> tuple[str | None, st
     """
     from pathlib import Path as _Path
 
-    from medical.cancer_model_registry import CANCERS_DIR
+    from medical.cancer_model_registry import (
+        CANCERS_DIR,
+        catalogued_model_entry,
+        modality_key,
+        probe_runtime_capability,
+    )
     from medical.cnn_classifier import load_cnn_classifier
     
     source = _Path(image_path)
@@ -802,7 +865,22 @@ def _guess_cancer_by_classifiers(image_path: str | Path) -> tuple[str | None, st
     
     # Bước 1: Xác định modality từ pixel
     pixel_modality = guess_modality_from_pixels(str(source))
-    modality_keys = _modality_from_pixel_key(pixel_modality) if pixel_modality is not None else []
+    if pixel_modality is None:
+        logger.info("Không xác định được modality từ pixel — bỏ qua auto-detect classifier")
+        return None, None
+
+    cnn_direct_targets = {
+        "X-quang ngực": "lung",
+        "CT ngực": "lung",
+        "MRI vú": "breast",
+        "CT sọ não": "brain",
+    }
+    if pixel_modality in cnn_direct_targets:
+        direct_target = cnn_direct_targets[pixel_modality]
+        if _target_supports_modality(direct_target, pixel_modality):
+            return direct_target, pixel_modality
+
+    modality_keys = _modality_from_pixel_key(pixel_modality)
     
     # Bước 2: Chọn danh sách classifiers — không brute-force tất cả nếu không xác định được modality
     if not modality_keys:
@@ -829,6 +907,25 @@ def _guess_cancer_by_classifiers(image_path: str | Path) -> tuple[str | None, st
         try:
             clf_path = CANCERS_DIR / rel_path
             if not clf_path.is_file():
+                continue
+
+            catalog_entry = catalogued_model_entry(
+                clf_path,
+                cancer_key,
+                "classifier",
+                modality_key(modality_label),
+                base=CANCERS_DIR,
+            )
+            if catalog_entry is None:
+                logger.debug("Bỏ qua classifier auto-detect chưa admitted: %s", clf_path)
+                continue
+            probe_ok, probe_reason = probe_runtime_capability(
+                clf_path,
+                "classifier",
+                expected_labels=catalog_entry["labels"],
+            )
+            if not probe_ok:
+                logger.debug("Bỏ qua classifier auto-detect chưa qua probe %s: %s", clf_path, probe_reason)
                 continue
             
             wrapper = load_cnn_classifier(clf_path, use_cache=True)
@@ -1119,15 +1216,28 @@ def _reverse_modality_key(cancer_key: str, modality_label: str) -> str:
     return modality_label.lower().replace(" ", "_").replace("/", "_")
 
 
+def _target_supports_modality(target_key: str, modality: str | None) -> bool:
+    """Chỉ map modality suy đoán sang target khi target có model cho modality đó."""
+    available = AVAILABLE_MODALITIES_BY_TARGET_KEY.get(target_key)
+    if not available or modality is None:
+        return True
+    from medical.validator import _canonical_modality
+
+    detected = _canonical_modality(modality)
+    return detected is None or detected in {_canonical_modality(m) for m in available}
+
+
 def _infer_medical_target_key(normalized_text: str, modality: str | None) -> str | None:
     # Ưu tiên: tìm từ tên file/path trước (chính xác hơn modality generic)
     padded = f" {normalized_text} "
     for target_key, terms in _TARGET_HINTS:
         if any(term in padded for term in terms):
             return target_key
-    # Fallback: dùng modality để suy ra target
+    # Fallback: dùng modality để suy ra target (chỉ khi target có model cho modality đó)
     if modality and modality in _MODALITY_TO_TARGET_KEY:
-        return _MODALITY_TO_TARGET_KEY[modality]
+        candidate = _MODALITY_TO_TARGET_KEY[modality]
+        if _target_supports_modality(candidate, modality):
+            return candidate
     return None
 
 

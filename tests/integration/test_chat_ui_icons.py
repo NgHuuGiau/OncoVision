@@ -19,6 +19,7 @@ class ChatUiIconAssetsTests(unittest.TestCase):
             "chat_history.svg",
             "image.svg",
             "camera.svg",
+            "trash.svg",
         }
         self.assertTrue(required.issubset(ICONS.keys()))
 
@@ -35,6 +36,7 @@ class ChatUiIconAssetsTests(unittest.TestCase):
             "chat_history.svg",
             "image.svg",
             "camera.svg",
+            "trash.svg",
         )
         for name in required:
             with self.subTest(name=name):

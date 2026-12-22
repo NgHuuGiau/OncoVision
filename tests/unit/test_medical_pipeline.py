@@ -54,6 +54,79 @@ class _FakeDetector:
 
 
 class MedicalPipelineTests(unittest.TestCase):
+    def test_unadmitted_model_files_are_not_probed_or_loaded(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target_root = root / "models" / "cancers"
+            classifier = target_root / "brain" / "mri" / "classifier.pt"
+            detector = target_root / "brain" / "mri" / "detector.pt"
+            modality_model = root / "models" / "modality_classifier.pt"
+            classifier.parent.mkdir(parents=True)
+            classifier.touch()
+            detector.touch()
+            modality_model.parent.mkdir(parents=True, exist_ok=True)
+            modality_model.touch()
+            analyzer = MedicalImageAnalyzer(
+                config=MedicalImageAnalyzerConfig(
+                    model_path=root / "medical.pt",
+                    brain_model_path=classifier,
+                    modality_model_path=modality_model,
+                    target_model_root=target_root,
+                    working_dir=root,
+                    reports_dir=root / "reports",
+                    processed_dir=root / "normalized",
+                    overlay_dir=root / "overlay",
+                )
+            )
+            with patch("medical.pipeline.analyzer.validate_medical_analyzer_config", return_value=[]), patch(
+                "medical.pipeline.analyzer.probe_runtime_capability"
+            ) as probe:
+                with self.assertRaises(FileNotFoundError):
+                    analyzer.ensure_ready("brain", "mri")
+            probe.assert_not_called()
+
+            with patch("medical.pipeline.analyzer.is_cnn_classifier_path", return_value=True), patch(
+                "medical.pipeline.analyzer.load_cnn_classifier"
+            ) as load_classifier:
+                self.assertIsNone(analyzer._load_modality_wrapper())
+                self.assertIsNone(analyzer._load_brain_wrapper())
+            load_classifier.assert_not_called()
+            self.assertIsNone(analyzer._active_detector_path())
+
+    def test_unadmitted_volume_checkpoint_is_rejected_before_runtime_load(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target_root = root / "models" / "cancers"
+            analyzer = MedicalImageAnalyzer(
+                config=MedicalImageAnalyzerConfig(
+                    model_path=root / "medical.pt",
+                    target_model_root=target_root,
+                    working_dir=root,
+                    reports_dir=root / "reports",
+                    processed_dir=root / "normalized",
+                    overlay_dir=root / "overlay",
+                )
+            )
+            paths = analyzer._target_paths("brain", "mri")
+            paths["volume_model"].parent.mkdir(parents=True)
+            paths["volume_model"].touch()
+            paths["volume_manifest"].write_text('{"target":"brain"}', encoding="utf-8")
+            validation = ValidationResult(status="success", modality="mri", body_region="brain")
+            with patch("medical.pipeline.analyzer.is_catalogued_model", return_value=False), patch(
+                "medical.pipeline.analyzer.TorchVolumeRuntime"
+            ) as volume_runtime:
+                with self.assertRaisesRegex(ValueError, "UNADMITTED_3D_MODEL"):
+                    analyzer._analyze_volume(
+                        root / "scan.nii",
+                        validation=validation,
+                        patient_code="TEST",
+                        case_id=None,
+                        requested_target_key="brain",
+                        progress_callback=None,
+                        started_at=0.0,
+                    )
+            volume_runtime.assert_not_called()
+
     def test_segmentation_polygon_is_exported_as_binary_mask(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -98,7 +171,7 @@ class MedicalPipelineTests(unittest.TestCase):
             ]
             normalized = root / "representative.jpg"
             validation = ValidationResult(status="success", modality="endoscopy", body_region="stomach")
-            with patch("medical.pipeline.analyzer.sample_medical_video_frames", return_value=samples):
+            with patch("medical.pipeline.video_analysis.sample_medical_video_frames", return_value=samples):
                 result = analyzer._run_video_samples(
                     root / "case.mp4",
                     normalized,
@@ -151,6 +224,7 @@ class MedicalPipelineTests(unittest.TestCase):
                 volume_manifest_path=manifest_path,
             )
             analyzer = MedicalImageAnalyzer(config=config)
+            analyzer._is_catalogued_model = lambda *_args, **_kwargs: True
             analyzer.validate_input = lambda _: ValidationResult(status="success", modality="mri", body_region="brain")
             finding = VolumeFinding(
                 label="glioma",
@@ -179,8 +253,8 @@ class MedicalPipelineTests(unittest.TestCase):
             normalized.write_bytes(b"png")
             overlay.write_bytes(b"png")
 
-            with patch("medical.pipeline.analyzer.load_medical_volume", return_value=volume), patch(
-                "medical.pipeline.analyzer.render_volume_overlay", return_value=(normalized, overlay)
+            with patch("medical.pipeline.volume_analysis.load_medical_volume", return_value=volume), patch(
+                "medical.pipeline.volume_analysis.render_volume_overlay", return_value=(normalized, overlay)
             ):
                 result = analyzer.analyze_image(source, patient_code="BN3D", target_key="brain")
 
@@ -256,8 +330,10 @@ class MedicalPipelineTests(unittest.TestCase):
             (Path(temp_dir) / "cancers" / "brain" / "ct" / "detector.pt").write_bytes(b"weights")
             fake_result = SimpleNamespace(names={0: "lesion"}, boxes=[_FakeBox(0, 0.91, [20, 30, 100, 110])])
             analyzer = MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([fake_result]))
+            analyzer._is_catalogued_model = lambda *_args, **_kwargs: True
             # Mock validation to return brain for this test
             analyzer.validate_input = lambda _: ValidationResult(status="success", modality="ct", body_region="brain", body_region_confidence=0.9)
+            analyzer.ensure_ready = lambda *_args, **_kwargs: target_root / "brain" / "ct" / "classifier.pt"
 
             result = analyzer.analyze_image(image_path, patient_code="BN100", case_id=7, target_key="brain")
 
@@ -342,13 +418,14 @@ class MedicalPipelineTests(unittest.TestCase):
 
             warning = analyzer._detector_slot_warning()
             self.assertIsNotNone(warning)
-            self.assertIn("cấp cơ quan", warning)
+            self.assertIn("admission/hash", warning)
             self.assertIn("mri", warning)
 
             slot_detector = root / "cancers" / "brain" / "mri" / "detector.pt"
             slot_detector.parent.mkdir()
             slot_detector.write_bytes(b"weights")
-            self.assertIsNone(analyzer._detector_slot_warning())
+            with patch.object(analyzer, "_is_catalogued_model", return_value=True):
+                self.assertIsNone(analyzer._detector_slot_warning())
 
             slot_detector.unlink()
             analyzer._detector_backend = object()
@@ -567,23 +644,30 @@ class MedicalPipelineTests(unittest.TestCase):
         self.assertGreater(ultrasound_profile["certainty_threshold"], ct_profile["certainty_threshold"])
         self.assertGreater(ultrasound_profile["medium_threshold"], ct_profile["medium_threshold"])
 
-    def test_validate_medical_model_path_accepts_existing_model_path(self) -> None:
+    def test_ensure_ready_accepts_admitted_target_modality_model(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            model_path = Path(temp_dir) / "medical_7_cancers.pt"
+            root = Path(temp_dir)
+            model_path = root / "cancers" / "lung" / "ct" / "classifier.pt"
+            model_path.parent.mkdir(parents=True)
             model_path.write_bytes(b"weights")
             config = MedicalImageAnalyzerConfig(
-                model_path=model_path,
-                working_dir=Path(temp_dir) / "work",
-                reports_dir=Path(temp_dir) / "reports",
-                processed_dir=Path(temp_dir) / "normalized",
-                overlay_dir=Path(temp_dir) / "overlay",
+                model_path=root / "medical_7_cancers.pt",
+                target_model_root=root / "cancers",
+                working_dir=root / "work",
+                reports_dir=root / "reports",
+                processed_dir=root / "normalized",
+                overlay_dir=root / "overlay",
             )
-
-            resolved = MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([])).ensure_ready()
+            with patch("medical.pipeline.analyzer.catalogued_model_entry", return_value={"labels": ["lesion"]}), patch(
+                "medical.pipeline.analyzer.probe_runtime_capability", return_value=(True, "")
+            ):
+                resolved = MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([])).ensure_ready(
+                    "lung", "ct"
+                )
 
         self.assertEqual(resolved, model_path)
 
-    def test_validate_medical_model_path_allows_explicit_fallback_mode(self) -> None:
+    def test_unadmitted_generic_fallback_path_is_rejected(self) -> None:
         with TemporaryDirectory() as temp_dir:
             pretrained_dir = Path(temp_dir) / "models" / "pretrained"
             pretrained_dir.mkdir(parents=True, exist_ok=True)
@@ -599,9 +683,8 @@ class MedicalPipelineTests(unittest.TestCase):
                 allow_fallback_model=True,
             )
 
-            resolved = MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([])).ensure_ready()
-
-        self.assertEqual(resolved, fallback_model)
+            with self.assertRaisesRegex(FileNotFoundError, "target.*modality"):
+                MedicalImageAnalyzer(config=config, detector_backend=_FakeDetector([])).ensure_ready()
 
     def test_detect_findings_returns_topk_cnn_classes(self) -> None:
         """Test _detect_findings trả về top-k classes từ CNN wrapper.
@@ -638,7 +721,9 @@ class MedicalPipelineTests(unittest.TestCase):
 
     def test_detect_findings_auto_loads_configured_detector_and_clamps_bbox(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            detector_path = Path(temp_dir) / "brain_detector.pt"
+            target_root = Path(temp_dir) / "cancers"
+            detector_path = target_root / "brain" / "mri" / "detector.pt"
+            detector_path.parent.mkdir(parents=True)
             detector_path.write_bytes(b"weights")
             analyzer = MedicalImageAnalyzer(
                 config=MedicalImageAnalyzerConfig(
@@ -647,12 +732,16 @@ class MedicalPipelineTests(unittest.TestCase):
                     reports_dir=Path(temp_dir) / "reports",
                     processed_dir=Path(temp_dir) / "normalized",
                     overlay_dir=Path(temp_dir) / "overlay",
-                    yolo_model_path=detector_path,
+                    target_model_root=target_root,
                 )
             )
+            analyzer._active_target_key = "brain"
+            analyzer._active_modality = "mri"
+            analyzer._is_catalogued_model = lambda *_args, **_kwargs: True
             result = SimpleNamespace(names={0: "lesion"}, boxes=[_FakeBox(0, 0.91, [-5, 4, 90, 80])])
             analyzer._load_default_backend = lambda: _FakeDetector([result])  # type: ignore[method-assign]
             analyzer._load_cnn_wrapper = lambda: None  # type: ignore[method-assign]
+            analyzer._load_classifier = lambda: SimpleNamespace(predict=lambda *_args, **_kwargs: [])  # type: ignore[method-assign]
 
             findings = analyzer._detect_findings(np.zeros((64, 64, 3), dtype=np.uint8))
 
@@ -834,6 +923,24 @@ class MedicalPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "vật thể phổ thông"):
             MedicalImageAnalyzer._validate_detector_backend(SimpleNamespace(task="detect", names=names))
 
+    def test_detector_backend_rejects_head_nc_mismatch(self) -> None:
+        # Checkpoint COCO doi ten nhan: names co 2 nhan y khoa nhung head van 80 lop.
+        backend = SimpleNamespace(
+            task="detect",
+            names={0: "tumor", 1: "normal"},
+            model=SimpleNamespace(model=[SimpleNamespace(), SimpleNamespace(nc=80)]),
+        )
+        with self.assertRaisesRegex(ValueError, "head có 80 lớp"):
+            MedicalImageAnalyzer._validate_detector_backend(backend)
+
+    def test_detector_backend_accepts_matching_head_nc(self) -> None:
+        backend = SimpleNamespace(
+            task="detect",
+            names={0: "tumor", 1: "normal"},
+            model=SimpleNamespace(model=[SimpleNamespace(nc=2)]),
+        )
+        MedicalImageAnalyzer._validate_detector_backend(backend)  # không raise
+
     def test_e2e_bbox_iou_with_fake_detector(self) -> None:
         # Test end-to-end: tạo ảnh với hình chữ nhật sáng ở vị trí biết trước,
         # dùng fake detector trả về bbox đúng, kiểm tra IoU >= 0.5.
@@ -854,7 +961,7 @@ class MedicalPipelineTests(unittest.TestCase):
             gt_x1, gt_y1, gt_x2, gt_y2 = 150, 150, 350, 350
             # Fake detector trả về bbox đúng ở tọa độ ảnh gốc
             result = SimpleNamespace(names={0: "lesion"}, boxes=[_FakeBox(0, 0.9, [gt_x1, gt_y1, gt_x2, gt_y2])])
-            analyzer._load_default_backend = lambda: _FakeDetector([result])  # type: ignore[method-assign]
+            analyzer._detector_backend = _FakeDetector([result])
             analyzer._load_cnn_wrapper = lambda: None  # type: ignore[method-assign]
 
             img = np.zeros((512, 512, 3), dtype=np.uint8)
@@ -903,7 +1010,7 @@ class MedicalPipelineTests(unittest.TestCase):
                     gt_x2 = 3 * width // 4
                     gt_y2 = 3 * height // 4
                     result = SimpleNamespace(names={0: "lesion"}, boxes=[_FakeBox(0, 0.9, [gt_x1, gt_y1, gt_x2, gt_y2])])
-                    analyzer._load_default_backend = lambda r=result: _FakeDetector([r])  # type: ignore[method-assign]
+                    analyzer._detector_backend = _FakeDetector([result])
                     analyzer._load_cnn_wrapper = lambda: None  # type: ignore[method-assign]
 
                     img = np.zeros((height, width, 3), dtype=np.uint8)
@@ -1154,15 +1261,69 @@ class MedicalPipelineTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "NON_MEDICAL_IMAGE"):
                     analyzer.analyze_image(image_path, patient_code="BNCAT2", target_key="brain")
 
+    def test_mucosa_image_not_rejected_for_low_person_confidence(self) -> None:
+        """Ảnh niêm mạc (nội soi) không bị chặn chỉ vì COCO đoán 'person' độ tin cậy thấp."""
+        from medical.validator import detect_non_medical_image
+
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "endo.png"
+            rng = np.random.default_rng(1)
+            red = 150 + rng.integers(0, 60, (128, 128), dtype=np.uint8)
+            green = 90 + rng.integers(0, 40, (128, 128), dtype=np.uint8)
+            blue = 80 + rng.integers(0, 40, (128, 128), dtype=np.uint8)
+            cv2.imwrite(str(path), np.stack([blue, green, red], axis=-1))
+            fake_coco = SimpleNamespace(
+                predict=lambda *_a, **_kw: [
+                    SimpleNamespace(names={0: "person"}, boxes=[SimpleNamespace(cls=[0], conf=[0.70])])
+                ]
+            )
+            with patch("medical.validator._load_coco_guard_model", return_value=fake_coco):
+                self.assertIsNone(
+                    detect_non_medical_image(path, expected_modality="endoscopy", expected_target="stomach")
+                )
+
+    def test_mucosa_image_rejected_for_confident_person(self) -> None:
+        """Ảnh chụp người rõ ràng (conf cao) vẫn bị chặn kể cả khi tông giống niêm mạc."""
+        from medical.validator import detect_non_medical_image
+
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "person.png"
+            rng = np.random.default_rng(2)
+            red = 160 + rng.integers(0, 50, (128, 128), dtype=np.uint8)
+            green = 95 + rng.integers(0, 30, (128, 128), dtype=np.uint8)
+            blue = 85 + rng.integers(0, 30, (128, 128), dtype=np.uint8)
+            cv2.imwrite(str(path), np.stack([blue, green, red], axis=-1))
+            fake_coco = SimpleNamespace(
+                predict=lambda *_a, **_kw: [
+                    SimpleNamespace(names={0: "person"}, boxes=[SimpleNamespace(cls=[0], conf=[0.95])])
+                ]
+            )
+            with patch("medical.validator._load_coco_guard_model", return_value=fake_coco):
+                reason = detect_non_medical_image(path, expected_modality="endoscopy", expected_target="stomach")
+            self.assertIsNotNone(reason)
+            self.assertIn("person", reason)
+
     def test_classify_findings_negative_labels_not_malignant(self) -> None:
         """Nhãn phủ định (no_tumor, normal, benign...) không bao giờ suspected_malignant."""
         analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
-        for label, conf in [("no_tumor", 0.95), ("normal", 0.90), ("benign", 0.80), ("no_cancer", 0.99)]:
+        for label, conf in [
+            ("no_tumor", 0.95), ("normal", 0.90), ("benign", 0.80), ("no_cancer", 0.99),
+            ("kidney_normal", 0.95), ("normal_thyroid", 0.90), ("No", 0.92),
+        ]:
             risk, malignant, _rec, _avg = analyzer._classify_findings(
                 [DetectionFinding(label=label, confidence=conf, bbox=None)]
             )
             self.assertFalse(malignant, f"{label}@{conf} không được gắn ác tính")
             self.assertNotEqual(risk, "high_suspicion", f"{label}@{conf} không được high_suspicion")
+
+    def test_classify_findings_abnormal_is_not_negative(self) -> None:
+        """'abnormal' chứa chuỗi 'normal' nhưng không phải nhãn phủ định."""
+        analyzer = MedicalImageAnalyzer.__new__(MedicalImageAnalyzer)
+        risk, malignant, _rec, _avg = analyzer._classify_findings(
+            [DetectionFinding(label="abnormal", confidence=0.9, bbox=None)]
+        )
+        self.assertEqual(risk, "high_suspicion")
+        self.assertTrue(malignant)
 
     def test_classify_findings_nonfinite_confidence_is_uncertain(self) -> None:
         """Confidence NaN / ±inf trả về uncertain, không rơi vào nhánh ác tính và không sản xuất JSON-invalid."""
@@ -1235,6 +1396,64 @@ class MedicalPipelineTests(unittest.TestCase):
                 # Lần 2: target_key=None, auto-detect thất bại → _active_target_key phải về None
                 analyzer.analyze_image(image_path, patient_code="BN2", target_key=None)
                 self.assertIsNone(analyzer._active_target_key)
+
+    def test_auto_detect_modality_resolves_specific_slot(self) -> None:
+        """Modality cụ thể do classifier auto-detect phải thay pixel guess thô khi resolve slot."""
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            image_path = root / "input.jpg"
+            cv2.imwrite(str(image_path), np.full((120, 160, 3), 200, dtype=np.uint8))
+            cancers = root / "cancers"
+            (cancers / "cervical" / "colposcopy").mkdir(parents=True)
+            (cancers / "cervical" / "colposcopy" / "classifier.pt").write_bytes(b"stub")
+
+            config = MedicalImageAnalyzerConfig(
+                model_path=root / "model.pt",
+                working_dir=root / "work",
+                reports_dir=root / "reports",
+                processed_dir=root / "normalized",
+                overlay_dir=root / "overlay",
+                validation_min_confidence=0.10,
+                target_model_root=cancers,
+                demo_mode=True,
+            )
+            analyzer = MedicalImageAnalyzer(config=config)
+            analyzer.validate_input = lambda _: ValidationResult(
+                status="success", modality="Nội soi", body_region=None, body_region_confidence=0.0
+            )
+
+            with patch(
+                "medical.pipeline.analyzer.infer_medical_upload_context",
+                return_value=("cervical", "Ảnh soi cổ tử cung"),
+            ):
+                analyzer.analyze_image(image_path, patient_code="BN1", target_key=None)
+
+            self.assertEqual(analyzer._active_target_key, "cervical")
+            self.assertEqual(analyzer._active_modality, "Ảnh soi cổ tử cung")
+
+    def test_retry_with_available_modality_when_slot_missing(self) -> None:
+        """Modality nhận diện không có model thì phải thử modality khác của cùng target."""
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = MedicalImageAnalyzerConfig(
+                model_path=root / "model.pt",
+                working_dir=root / "work",
+                reports_dir=root / "reports",
+                processed_dir=root / "normalized",
+                overlay_dir=root / "overlay",
+                demo_mode=True,
+            )
+            analyzer = MedicalImageAnalyzer(config=config)
+            analyzer._active_target_key = "brain"
+
+            def fake_ensure_ready(target_key=None, modality=None):
+                if modality == "CT sọ não":
+                    raise FileNotFoundError("brain / CT sọ não chưa sẵn sàng")
+                return root / "classifier.pt"
+
+            analyzer.ensure_ready = fake_ensure_ready
+            self.assertEqual(analyzer._retry_with_available_modality("CT sọ não"), "mri")
+            self.assertIsNone(analyzer._retry_with_available_modality("MRI não"))
 
     def test_ensemble_cnn_failure_keeps_yolo_detections_unchanged(self) -> None:
         """Khi CNN predict lỗi, ensemble phải trả về detections YOLO gốc (không làm tụt confidence)."""

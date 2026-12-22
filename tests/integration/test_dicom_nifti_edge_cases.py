@@ -136,6 +136,21 @@ class DicomNiftiEdgeCaseTests(unittest.TestCase):
         finally:
             nifti_path.unlink(missing_ok=True)
 
+    def test_upload_camera_jpeg_frame_accepted(self) -> None:
+        """Khung hình camera chụp (JPEG) đi qua đúng endpoint upload như ảnh tải lên."""
+        from io import BytesIO
+
+        from PIL import Image
+
+        buffer = BytesIO()
+        Image.new("RGB", (64, 48), color=(120, 80, 60)).save(buffer, format="JPEG")
+        files = {"file": ("camera_frame.jpg", buffer.getvalue(), "image/jpeg")}
+        resp = self.client.post("/api/upload", files=files, headers={"X-CSRF-Token": self.csrf})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["stored_path"].endswith(".jpg"))
+
     def test_upload_fake_dicom_rejected(self) -> None:
         with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as f:
             fake_path = Path(f.name)

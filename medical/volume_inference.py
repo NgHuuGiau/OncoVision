@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import pickle
 import re
 import warnings
@@ -413,13 +414,13 @@ def _load_regular_checkpoint(path: str, device: torch.device) -> torch.nn.Module
         source_path = Path(path).resolve()
         is_trusted = any(source_path.is_relative_to(d) for d in trusted_dirs if d.exists())
         
-        if not is_trusted:
+        if not is_trusted or os.environ.get("ONCOVISION_ALLOW_UNSAFE_CHECKPOINT") != "1":
             raise RuntimeError(
-                f"Checkpoint {path} contains unsafe pickle data and is not from a trusted directory. "
-                f"Only TorchScript (.pt2) or weights_only=True compatible checkpoints are allowed from untrusted sources."
+                f"Checkpoint {path} chỉ nạp được bằng weights_only=True. Nếu đây là checkpoint "
+                f"legacy local đáng tin cậy, đặt ONCOVISION_ALLOW_UNSAFE_CHECKPOINT=1 để cho phép."
             ) from e
         
-        # Trusted local file - log warning and load with weights_only=False
+        # Trusted local file + explicit opt-in - log warning and load with weights_only=False
         logger.warning("Loading trusted checkpoint with weights_only=False: %s (reason: %s)", path, e)
         checkpoint = torch.load(path, map_location=device, weights_only=False)
     
@@ -502,7 +503,7 @@ class TorchVolumeRuntime:
             normalized = normalized[None, ...]
         if normalized.ndim != 4 or normalized.shape[0] != len(self.manifest.input_modalities):
             raise ValueError("Số kênh volume không khớp input_modalities trong manifest 3D.")
-        tensor = torch.from_numpy(normalized).unsqueeze(0).to(self.device)
+        tensor = torch.from_numpy(normalized).unsqueeze(0).to(self.device).float()
         tensor = F.interpolate(tensor, size=self.manifest.input_shape, mode="trilinear", align_corners=False)
         logits, mask_logits = self._outputs(self.model(tensor))
 

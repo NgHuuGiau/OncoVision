@@ -1,19 +1,13 @@
 # OncoVision Dockerfile
-# Build: docker build -t onkovision:latest .
-# Run: docker run -d --name onkovision -p 8000:8000 \
-#   -v $(PWD)/models:/app/models \
-#   -v $(PWD)/output:/app/output \
-#   -v $(PWD)/data:/app/data \
-#   --gpus all onkovision:latest
+# Local: docker compose --env-file .env -f deploy/docker-compose.yml up --build -d
+# Production HTTPS: add deploy/docker-compose.production.yml as documented in docs/docker_deployment.md
 
-# Base image with CUDA 12.6 for NVIDIA GPUs (updated from 12.1.1)
-FROM nvidia/cuda:12.6.0-runtime-ubuntu22.04 AS base
+# CPU-only web runtime by default; Compose does not configure GPU passthrough.
+FROM python:3.11-slim-bookworm AS base
 
 # Install system dependencies (deduplicated packages)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3.11 python3.11-venv python3.11-dev \
-    libglib2.0-0 libsm6 libxext6 libxrender-dev \
-    libgl1-mesa-glx \
+    libglib2.0-0 libsm6 libxext6 libxrender1 libgl1 \
     ffmpeg \
     git curl wget ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -27,18 +21,19 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV ONCOVISION_HOST=0.0.0.0
 
-# Install Python
-RUN python3.11 -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
 # Upgrade pip
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 
 # Copy requirements first for better caching (web-only: lighter, no PySide6/whisper)
 COPY requirements/requirements-web.txt .
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements-web.txt
+# Install the lock-aligned CPU PyTorch wheels before the web dependencies.
+# This avoids pulling several gigabytes of CUDA libraries into the default web image.
+RUN pip install --no-cache-dir \
+    --index-url https://pypi.org/simple \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    "torch==2.15.0+cpu" "torchvision==0.29.2+cpu" && \
+    pip install --no-cache-dir -r requirements-web.txt
 
 # Copy source code (after pip for better layer caching)
 COPY . .
@@ -86,5 +81,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8000/healthz || exit 1
 
-# Default command: web app (desktop camera UI needs a display, không chạy trong container)
-CMD ["python", "entrypoints/web_app.py"]
+# Run the ASGI web server inside the container; use Docker Compose for host ports and persistent volumes.
+CMD ["python", "-m", "uvicorn", "entrypoints.web_app:app", "--host", "0.0.0.0", "--port", "8000"]

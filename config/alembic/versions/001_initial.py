@@ -14,6 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # DB cũ do code tạo schema trước khi có Alembic: bỏ qua nếu bảng đã tồn tại,
+    # để `alembic upgrade head` chỉ stamp version thay vì fail.
+    if "medical_cases" in sa.inspect(op.get_bind()).get_table_names():
+        return
     # medical_cases table
     op.create_table(
         "medical_cases",

@@ -9,6 +9,10 @@ _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
+from utils.env_loader import load_dotenv_file
+
+load_dotenv_file()
+
 from app.camera_runtime.bootstrap import resolve_start_bundle
 from app.camera_runtime.cli import build_camera_arg_parser
 from app.camera_runtime.launching import run_camera_launch_flow

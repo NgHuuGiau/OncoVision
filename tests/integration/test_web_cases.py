@@ -31,6 +31,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         db_path = Path(self._tmp.name) / "onco.db"
         case_db = MedicalCaseDatabase(db_path)
+        self.case_db = case_db
         self.case_id = case_db.save_case(
             patient_code="TEST-001",
             image_path="img.png",
@@ -103,6 +104,38 @@ class WebCaseRoutesTests(unittest.TestCase):
         resp = self.client.get(f"/api/cases/{self.case_id}")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["case"]["patient_code"], "TEST-001")
+
+    def test_admin_can_delete_case(self) -> None:
+        resp = self.client.delete(f"/api/cases/{self.case_id}", headers={"X-CSRF-Token": self.csrf})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["ok"])
+        self.assertEqual(self.client.get(f"/api/cases/{self.case_id}").status_code, 404)
+
+    def test_clinician_cannot_delete_case(self) -> None:
+        clinician, csrf = self.login_as("clinician01", "ValidClinicianPass123!")
+        resp = clinician.delete(f"/api/cases/{self.case_id}", headers={"X-CSRF-Token": csrf})
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(self.client.get(f"/api/cases/{self.case_id}").status_code, 200)
+
+    def test_case_image_served_when_processed_file_exists(self) -> None:
+        output_dir = Path(self._tmp.name) / "output"
+        processed = output_dir / "medical" / "processed_images" / "proc.png"
+        processed.parent.mkdir(parents=True)
+        processed.write_bytes(b"\x89PNG\r\n\x1a\n")
+        case_id = self.case_db.save_case(
+            patient_code="IMG-001",
+            image_path=str(output_dir / "upload.png"),
+            processed_image_path=str(processed),
+            report_json_path="r.json",
+            report_md_path="r.md",
+            suspected_malignant=False,
+            risk_level="low",
+            recommendation="-",
+            metadata={},
+        )
+        with patch("entrypoints.web.cases.OUTPUT_DIR", output_dir):
+            resp = self.client.get(f"/api/cases/{case_id}/image")
+        self.assertEqual(resp.status_code, 200)
 
     def test_web_ui_lists_all_targets_and_marks_missing_models(self) -> None:
         response = self.client.get("/")
@@ -307,7 +340,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         self.assertEqual(my_cases[0]["patient_username"], "viewer01")
         self.assertEqual(my_cases[0]["detections"][0]["bbox"], [1, 2, 3, 4])
         self.assertEqual(viewer.get(f"/api/cases/{self.case_id}").status_code, 200)
-        with patch("entrypoints.web.utils_routes.OUTPUT_DIR", Path(self._tmp.name)):
+        with patch("entrypoints.web.cases.OUTPUT_DIR", Path(self._tmp.name)):
             viewer_pdf = viewer.get(f"/api/cases/{self.case_id}/pdf")
         self.assertEqual(viewer_pdf.status_code, 200)
         self.assertEqual(viewer_pdf.headers["content-type"], "application/pdf")
@@ -361,11 +394,26 @@ class WebCaseRoutesTests(unittest.TestCase):
             import reportlab  # noqa: F401
         except ImportError:
             self.skipTest("reportlab not installed")
-        with patch("entrypoints.web.utils_routes.OUTPUT_DIR", Path(self._tmp.name)):
+        with patch("entrypoints.web.cases.OUTPUT_DIR", Path(self._tmp.name)):
             resp = self.client.get(f"/api/cases/{self.case_id}/pdf")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers["content-type"], "application/pdf")
         self.assertTrue(resp.content.startswith(b"%PDF"))
+
+    def test_delete_conversation_endpoint_removes_it(self) -> None:
+        conv_id = web_shared.get_db().create_conversation(title="To delete", subtitle="S")
+        resp = self.client.delete(f"/api/conversations/{conv_id}", headers={"X-CSRF-Token": self.csrf})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(web_shared.get_db().get_conversation(conv_id))
+        missing = self.client.delete(f"/api/conversations/{conv_id}", headers={"X-CSRF-Token": self.csrf})
+        self.assertEqual(missing.status_code, 404)
+
+    def test_delete_conversation_requires_admin(self) -> None:
+        conv_id = web_shared.get_db().create_conversation(title="Keep", subtitle="S")
+        clinician, token = self.login_as("clinician01", "ValidClinicianPass123!")
+        resp = clinician.delete(f"/api/conversations/{conv_id}", headers={"X-CSRF-Token": token})
+        self.assertEqual(resp.status_code, 403)
+        self.assertIsNotNone(web_shared.get_db().get_conversation(conv_id))
 
     def test_message_endpoint_persists_metadata_json(self) -> None:
         conv_id = web_shared.get_db().create_conversation(title="T", subtitle="S")
@@ -407,7 +455,7 @@ class WebCaseRoutesTests(unittest.TestCase):
         self.assertEqual(auth_css.status_code, 200)
         self.assertIn('[data-theme="light"]', auth_css.text)
 
-        self.assertIn('src="/static/js/app.js?v=2"', self.client.get("/").text)
+        self.assertRegex(self.client.get("/").text, r'src="/static/js/app\.js\?v=\d+"')
 
     def test_settings_get_and_post(self) -> None:
         get_resp = self.client.get("/api/settings")

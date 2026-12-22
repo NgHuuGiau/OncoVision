@@ -4,6 +4,7 @@
     clean smoke smoke-ci doctor \
     chat medical run-app run-chat run-menu \
     docker-build docker-run docker-stop docker-logs docker-shell docker-run-monai \
+    docker-compose-up docker-compose-down docker-compose-logs \
     db-init db-migrate db-current db-shell \
     quality
 
@@ -44,7 +45,7 @@ help: ## Show this help message
 	@echo "  run-menu       Run menu system (run_menu.py)"
 	@echo "  doctor         Run system check (run_doctor.py)"
 	@echo "  medical        Run medical CLI (run_medical.py)"
-	@echo "  chat           Run chat web app"
+	@echo "  chat           Start Web server through Docker Compose"
 	@echo "  chat-desktop   Run desktop chat UI"
 	@echo ""
 	@echo "$(GREEN)Quality Gates:$(NC)"
@@ -53,9 +54,9 @@ help: ## Show this help message
 	@echo ""
 	@echo "$(GREEN)Docker:$(NC)"
 	@echo "  docker-build   Build Docker image"
-	@echo "  docker-run     Run container"
-	@echo "  docker-stop    Stop container"
-	@echo "  docker-logs    View container logs"
+	@echo "  docker-run     Start Web server through Docker Compose"
+	@echo "  docker-stop    Stop Compose services and preserve volumes"
+	@echo "  docker-logs    Follow Compose logs"
 	@echo "  docker-shell   Open shell in container"
 	@echo "  docker-run-monai Run with MONAI support"
 	@echo ""
@@ -136,9 +137,6 @@ run-app: ## Run camera application
 run-chat: ## Run desktop chat UI
 	python entrypoints/run_chat.py
 
-run-chat-web: ## Run web chat app
-	python -m uvicorn entrypoints.web_app:app --host 127.0.0.1 --port 8000
-
 run-chat-desktop: ## Run desktop chat UI
 	python entrypoints/run_chat.py
 
@@ -161,7 +159,7 @@ smoke: run-smoke ## Alias for run-smoke
 smoke-ci: ## Run smoke test for CI
 	python entrypoints/run_smoke.py --ci-safe --stop-on-fail
 
-chat: run-chat-web ## Alias for run-chat-web
+chat: docker-compose-up ## Start Web server through Docker Compose
 
 chat-desktop: run-chat-desktop ## Alias for run-chat-desktop
 
@@ -185,13 +183,7 @@ db-backup: ## Backup database
 docker-build: ## Build Docker image
 	docker build -f deploy/Dockerfile -t onkovision:latest .
 
-docker-run: ## Run container
-	docker run -d --name onkovision \
-		-p 8000:8000 \
-		-v $(PWD)/models:/app/models \
-		-v $(PWD)/output:/app/output \
-		-v $(PWD)/data:/app/data \
-		onkovision:latest
+docker-run: docker-compose-up ## Start Web server through Docker Compose
 
 docker-run-monai: ## Run container with MONAI support
 	docker run -d --name onkovision-monai \
@@ -202,12 +194,9 @@ docker-run-monai: ## Run container with MONAI support
 		-v $(PWD)/data:/app/data \
 		onkovision:latest-monai
 
-docker-stop: ## Stop container
-	docker stop onkovision || true
-	docker rm onkovision || true
+docker-stop: docker-compose-down ## Stop Compose services and preserve volumes
 
-docker-logs: ## View container logs
-	docker logs -f onkovision
+docker-logs: docker-compose-logs ## Follow Compose logs
 
 docker-shell: ## Open shell in container
 	docker exec -it onkovision bash
@@ -215,8 +204,8 @@ docker-shell: ## Open shell in container
 docker-build-monai: ## Build MONAI-enabled image
 	docker build -f deploy/Dockerfile.monai -t onkovision:latest-monai .
 
-docker-compose-up: ## Start with docker compose
-	docker compose -f deploy/docker-compose.yml up -d
+docker-compose-up: ## Build and start Web server with docker compose
+	docker compose -f deploy/docker-compose.yml up --build -d
 
 docker-compose-down: ## Stop docker compose
 	docker compose -f deploy/docker-compose.yml down

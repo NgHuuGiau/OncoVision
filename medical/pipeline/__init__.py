@@ -8,7 +8,9 @@ Cấu trúc:
     ├── dataclasses.py       # Data classes & protocols
     ├── detection.py         # Detection helpers
     ├── config.py            # Config builders & validation
-    └── analyzer.py          # MedicalImageAnalyzer class
+    ├── analyzer.py          # Main 2D analysis orchestration
+    ├── video_analysis.py    # Video frame sampling and aggregation mixin
+    └── volume_analysis.py   # Isolated 3D volume inference and report generation
 """
 from __future__ import annotations
 

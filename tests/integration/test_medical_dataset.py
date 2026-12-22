@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import nibabel as nib
@@ -14,6 +14,7 @@ from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.filewriter import dcmwrite
 
 from medical.dataset import (
+    _guess_cancer_by_classifiers,
     infer_medical_upload_context,
     is_medical_volume_source,
     is_supported_medical_upload_path,
@@ -25,6 +26,102 @@ from medical.dataset import (
 
 
 class MedicalDatasetTests(unittest.TestCase):
+    def test_auto_detect_does_not_load_unadmitted_classifier(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "scan.png"
+            source.touch()
+            classifier = root / "liver" / "ct" / "classifier.pt"
+            classifier.parent.mkdir(parents=True)
+            classifier.write_bytes(b"unadmitted checkpoint")
+
+            with (
+                patch("medical.cancer_model_registry.CANCERS_DIR", root),
+                patch(
+                    "medical.cancer_model_registry.catalogued_model_entry",
+                    return_value=None,
+                ),
+                patch("medical.cancer_model_registry.probe_runtime_capability") as probe,
+                patch("medical.cnn_classifier.load_cnn_classifier") as load_classifier,
+                patch(
+                    "medical.dataset._extract_pixel_features",
+                    return_value={
+                        "mean": 120.0,
+                        "std": 30.0,
+                        "channel_diff": 0.0,
+                        "black_ratio": 0.2,
+                        "local_var": 100.0,
+                    },
+                ),
+                patch("medical.dataset.guess_modality_from_pixels", return_value="CT"),
+            ):
+                result = _guess_cancer_by_classifiers(source)
+
+            self.assertEqual(result, (None, None))
+            probe.assert_not_called()
+            load_classifier.assert_not_called()
+
+    def test_auto_detect_probes_admitted_classifier_before_prediction(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "scan.png"
+            source.touch()
+            classifier = root / "liver" / "ct" / "classifier.pt"
+            classifier.parent.mkdir(parents=True)
+            classifier.write_bytes(b"admitted checkpoint")
+            wrapper = Mock()
+            wrapper.predict.return_value = [
+                {
+                    "confidence": 0.95,
+                    "label": "malignant",
+                    "probabilities": {"normal": 0.05, "malignant": 0.95},
+                }
+            ]
+
+            with (
+                patch("medical.cancer_model_registry.CANCERS_DIR", root),
+                patch(
+                    "medical.cancer_model_registry.catalogued_model_entry",
+                    return_value={"labels": ["normal", "malignant"]},
+                ) as catalog_entry,
+                patch(
+                    "medical.cancer_model_registry.probe_runtime_capability",
+                    return_value=(True, ""),
+                ) as probe,
+                patch(
+                    "medical.cnn_classifier.load_cnn_classifier",
+                    return_value=wrapper,
+                ) as load_classifier,
+                patch(
+                    "medical.dataset._extract_pixel_features",
+                    return_value={
+                        "mean": 120.0,
+                        "std": 30.0,
+                        "channel_diff": 0.0,
+                        "black_ratio": 0.2,
+                        "local_var": 100.0,
+                    },
+                ),
+                patch("medical.dataset.guess_modality_from_pixels", return_value="CT"),
+            ):
+                result = _guess_cancer_by_classifiers(source)
+
+            self.assertEqual(result, ("liver", "CT gan"))
+            catalog_entry.assert_called_once_with(
+                classifier,
+                "liver",
+                "classifier",
+                "ct",
+                base=root,
+            )
+            probe.assert_called_once_with(
+                classifier,
+                "classifier",
+                expected_labels=["normal", "malignant"],
+            )
+            load_classifier.assert_called_once_with(classifier, use_cache=True)
+            wrapper.predict.assert_called_once_with(str(source), top_k=5)
+
     def test_video_sampler_spreads_frames_across_video(self) -> None:
         class FakeCapture:
             def __init__(self):

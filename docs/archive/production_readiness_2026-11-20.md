@@ -1,5 +1,7 @@
 # Báo Cáo Production Readiness — OncoVision
 
+> **Bản ghi kế hoạch/snapshot 2026-11-20, không phải chứng nhận production readiness.** Các trạng thái “đã xử lý”, model, dung lượng và kế hoạch trong tài liệu chưa được xác minh lại cho checkout hiện tại. Hiện không có checkpoint đủ điều kiện hoặc clinical validation độc lập được xác minh; xem README và `models/model_catalog.json`.
+
 **Ngày tạo:** 2026-11-20  
 **Mục tiêu:** Đánh giá và xử lý 5 mục cần thiết để đưa OncoVision vào sản xuất y khoa thực sự.
 

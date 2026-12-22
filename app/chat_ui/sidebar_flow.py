@@ -9,7 +9,7 @@ from PySide6.QtCore import (
     Qt,
 )
 from PySide6.QtGui import QAction, QColor
-from PySide6.QtWidgets import QListWidgetItem, QMenu, QSizePolicy
+from PySide6.QtWidgets import QListWidgetItem, QMenu, QMessageBox, QSizePolicy
 
 from app.chat_ui.content import translate as tr
 from app.chat_ui.icons import themed_icon, themed_pixmap
@@ -22,6 +22,7 @@ def apply_theme_assets(window) -> None:
     window.sidebar_collapsed_button.setIcon(themed_icon("sidebar_app.svg", strong, 18))
     window.new_chat_button.setIcon(themed_icon("new_chat.svg", strong, 22))
     window.settings_button.setIcon(themed_icon("settings.svg", strong, 22))
+    window.clear_history_button.setIcon(themed_icon("trash.svg", window.subtle_icon_color(), 15))
     if hasattr(window, "compact_new_chat_button"):
         window.compact_new_chat_button.setIcon(themed_icon("new_chat.svg", strong, 18))
     if hasattr(window, "compact_search_button"):
@@ -122,6 +123,7 @@ def update_sidebar_ui(window) -> None:
         window.sidebar_collapsed_button.setVisible(False)
         window.brand_text.setVisible(True)
         window.history_title.setVisible(True)
+        window.clear_history_button.setVisible(True)
         window.history_panel.setVisible(True)
         window.search_box.setObjectName("SearchBox")
         window.search_input.setVisible(True)
@@ -131,6 +133,7 @@ def update_sidebar_ui(window) -> None:
         window.sidebar_collapsed_button.setVisible(True)
         window.brand_text.setVisible(False)
         window.history_title.setVisible(False)
+        window.clear_history_button.setVisible(False)
         window.history_panel.setVisible(False)
         window.search_box.setObjectName("SidebarCompactSearchButton")
         window.search_input.setVisible(False)
@@ -195,8 +198,10 @@ def refresh_history(window) -> None:
             conversation.title,
             conversation.subtitle,
             icon_pixmap=themed_pixmap("chat_history.svg", window.subtle_icon_color(), 20),
+            delete_icon=themed_icon("trash.svg", window.subtle_icon_color(), 15),
             selected=index == window.active_conversation_index,
         )
+        widget.delete_requested.connect(lambda index=index: window.delete_conversation(index))
         window.history_list.setItemWidget(item, widget)
         if index == window.active_conversation_index:
             current_item_row = visible_row
@@ -243,7 +248,17 @@ def start_new_chat(window) -> None:
 def delete_conversation(window, index_to_delete: int) -> None:
     if not (0 <= index_to_delete < len(window.conversations)):
         return
-    conversation = window.conversations.pop(index_to_delete)
+    conversation = window.conversations[index_to_delete]
+    confirm = QMessageBox.question(
+        window,
+        "Xoá trò chuyện",
+        f"Xoá trò chuyện “{conversation.title}”?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    if confirm != QMessageBox.StandardButton.Yes:
+        return
+    window.conversations.pop(index_to_delete)
     if conversation.id is not None:
         window.db.delete_conversation(conversation.id)
     if not window.conversations:
@@ -254,6 +269,15 @@ def delete_conversation(window, index_to_delete: int) -> None:
 
 
 def clear_all_history(window) -> None:
+    confirm = QMessageBox.question(
+        window,
+        "Xoá lịch sử",
+        "Xoá toàn bộ lịch sử trò chuyện của bạn?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    if confirm != QMessageBox.StandardButton.Yes:
+        return
     owner = getattr(window, "current_user", None)
     owner_name = owner.username if owner else None
     if owner_name:

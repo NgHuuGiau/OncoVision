@@ -1,0 +1,29 @@
+services:
+  onkovision:
+    environment:
+      ONCOVISION_ENV: production
+      ONCOVISION_SESSION_SECRET: ${ONCOVISION_SESSION_SECRET:?Set ONCOVISION_SESSION_SECRET in .env}
+      ONCOVISION_COOKIE_SECURE: "1"
+      ONCOVISION_ALLOW_DEFAULT_ADMIN: "0"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: oncovision-caddy
+    environment:
+      ONCOVISION_DOMAIN: ${ONCOVISION_DOMAIN:?Set ONCOVISION_DOMAIN in .env to a domain you control}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      onkovision:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

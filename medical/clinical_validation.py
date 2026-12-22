@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import hashlib
 import json
 import math
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import NormalDist
@@ -18,6 +21,11 @@ def sha256_file(path: str | Path) -> str:
         while chunk := source.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def clinical_approval_payload(report: dict[str, Any]) -> bytes:
+    signed_report = {key: value for key, value in report.items() if key != "approval_signature"}
+    return json.dumps(signed_report, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _wilson_interval(successes: int, total: int, z: float = 1.96) -> list[float]:
@@ -139,6 +147,7 @@ def build_independent_validation_report(
         "confidence_intervals": confidence_intervals,
         "approved_by": None,
         "approved_at": None,
+        "approval_signature": None,
         "dataset_provenance": None,
         "ground_truth_method": None,
         "sample_size_justification": None,
@@ -175,11 +184,38 @@ def clinical_validation_status(report_path: str | Path | None, model_path: str |
         site_count = 0
     if any(not report.get(field) for field in required_protocol_fields) or site_count < 1:
         return False, "báo cáo thiếu nguồn dữ liệu, chuẩn tham chiếu hoặc biện minh cỡ mẫu"
-    return True, "đã có báo cáo cohort độc lập được phê duyệt và khớp hash model"
+
+    key_setting = os.environ.get("ONCOVISION_CLINICAL_APPROVAL_PUBLIC_KEY", "").strip()
+    signature_text = report.get("approval_signature")
+    if not key_setting or not isinstance(signature_text, str) or not signature_text:
+        return False, "báo cáo chưa có chữ ký số hoặc chưa cấu hình public key tin cậy"
+
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        key_bytes = (
+            key_setting.encode("utf-8")
+            if "-----BEGIN PUBLIC KEY-----" in key_setting
+            else Path(key_setting).read_bytes()
+        )
+        public_key = serialization.load_pem_public_key(key_bytes)
+        if not isinstance(public_key, Ed25519PublicKey):
+            return False, "public key phê duyệt phải dùng Ed25519"
+        signature = base64.b64decode(signature_text, validate=True)
+        public_key.verify(signature, clinical_approval_payload(report))
+    except InvalidSignature:
+        return False, "chữ ký số phê duyệt không hợp lệ hoặc báo cáo đã bị thay đổi"
+    except (OSError, ValueError, TypeError, binascii.Error) as exc:
+        return False, f"không xác minh được chữ ký số phê duyệt: {exc}"
+
+    return True, "đã xác minh chữ ký số tin cậy, cohort độc lập và hash model"
 
 
 __all__ = [
     "build_independent_validation_report",
+    "clinical_approval_payload",
     "clinical_validation_status",
     "plan_binary_validation_sample_size",
     "sha256_file",

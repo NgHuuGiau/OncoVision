@@ -1,6 +1,6 @@
 # OncoVision Dockerfile with MONAI/nnUNet support
 # Build: docker build -f Dockerfile.monai -t onkovision:latest-monai .
-# Run: docker run -d --name onkovision-monai --gpus all -p 8000:8000 -v $(PWD)/models:/app/models -v $(PWD)/output:/app/output -v $(PWD)/data:/app/data onkovision:latest-monai
+# Launch the ASGI web server inside the container; use Docker Compose for deployment configuration.
 
 FROM nvidia/cuda:12.6.0-devel-ubuntu22.04 AS base
 
@@ -86,5 +86,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8000/healthz || exit 1
 
-# Default command: web app (desktop camera UI needs a display, không chạy trong container)
-CMD ["python", "entrypoints/web_app.py"]
+# Run the ASGI web server inside the container.
+CMD ["python", "-m", "uvicorn", "entrypoints.web_app:app", "--host", "0.0.0.0", "--port", "8000"]

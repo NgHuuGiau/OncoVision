@@ -18,6 +18,11 @@ class DetectorEvaluationTests(unittest.TestCase):
         (root / "labels" / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
         (root / "labels" / "b.txt").write_text("1 0.4 0.4 0.3 0.3\n", encoding="utf-8")
 
+    def _make_model_file(self, root: Path) -> Path:
+        model_path = root / "model.pt"
+        model_path.write_bytes(b"mock local checkpoint")
+        return model_path
+
     def test_missing_layout_raises(self) -> None:
         with TemporaryDirectory() as temp_dir:
             with self.assertRaises(ValueError):
@@ -31,6 +36,15 @@ class DetectorEvaluationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evaluate_detector("model.pt", root)
 
+    def test_missing_model_is_rejected_without_constructing_yolo(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._make_dataset(root)
+            with patch("ultralytics.YOLO") as yolo:
+                with self.assertRaisesRegex(FileNotFoundError, "Checkpoint local"):
+                    evaluate_detector(root / "missing.pt", root)
+            yolo.assert_not_called()
+
     def test_uses_model_names_and_returns_map(self) -> None:
         box = SimpleNamespace(
             p=[0.9, 0.8], r=[0.7, 0.6], ap50=[0.7, 0.6], ap=[0.5, 0.4], map50=0.65, map=0.45, mp=0.85, mr=0.65
@@ -39,10 +53,11 @@ class DetectorEvaluationTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             self._make_dataset(root)
+            model_path = self._make_model_file(root)
             with patch("ultralytics.YOLO", return_value=fake_model), patch(
                 "medical.detector_evaluation._run_yolo_val", return_value=SimpleNamespace(box=box)
             ) as val_mock:
-                report = evaluate_detector("model.pt", root, conf=0.3)
+                report = evaluate_detector(model_path, root, conf=0.3)
         self.assertAlmostEqual(report["map50"], 0.65)
         self.assertAlmostEqual(report["map"], 0.45)
         self.assertEqual(report["image_count"], 2)
@@ -56,12 +71,13 @@ class DetectorEvaluationTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             self._make_dataset(root)
+            model_path = self._make_model_file(root)
             # id 5 xuất hiện nhưng thiếu 1-4 — ultralytics cần 0..5 liên tục
             (root / "labels" / "b.txt").write_text("5 0.4 0.4 0.3 0.3\n", encoding="utf-8")
             with patch("ultralytics.YOLO", return_value=fake_model), patch(
                 "medical.detector_evaluation._run_yolo_val", return_value=SimpleNamespace(box=box)
             ):
-                report = evaluate_detector("model.pt", root)
+                report = evaluate_detector(model_path, root)
         self.assertEqual(sorted(report["class_names"]), list(range(6)))
         self.assertIn("5", report["class_names"].values())
 
@@ -78,11 +94,12 @@ class DetectorEvaluationTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             self._make_dataset(root)
+            model_path = self._make_model_file(root)
             (root / "labels" / "b.txt").write_text("2 0.4 0.4 0.3 0.3\n", encoding="utf-8")
             with patch("ultralytics.YOLO", return_value=fake_model), patch(
                 "medical.detector_evaluation._run_yolo_val", return_value=SimpleNamespace(box=box)
             ):
-                report = evaluate_detector("model.pt", root)
+                report = evaluate_detector(model_path, root)
         self.assertEqual([item["label"] for item in report["per_class"]], ["tumor", "stone"])
         self.assertAlmostEqual(report["per_class"][1]["ap50"], 0.1)
 

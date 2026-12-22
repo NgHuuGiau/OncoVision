@@ -6,7 +6,6 @@ All route handlers have been moved to entrypoints/web/ for maintainability.
 This file only sets up the FastAPI app, middleware, and exception handlers.
 """
 
-import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +14,10 @@ from pathlib import Path
 _project_root = Path(__file__).resolve().parent.parent
 if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
+
+from utils.env_loader import load_dotenv_file
+
+load_dotenv_file()
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -161,6 +164,12 @@ from entrypoints.web.exceptions import (
 )
 from entrypoints.web.shared import TEMPLATES_DIR
 
+if __name__ == "__main__":
+    raise SystemExit(
+        "Do not start the Web server directly on the host. Use Docker Compose: "
+        "docker compose --env-file .env -f deploy/docker-compose.yml up --build -d"
+    )
+
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
@@ -245,10 +254,5 @@ async def custom_500_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"ok": False, "detail": "Internal Server Error"})
 
 
-# ---------------------------------------------------------------------------
-# Main entry point
-# ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host=os.environ.get("ONCOVISION_HOST", "127.0.0.1"), port=8000)
+

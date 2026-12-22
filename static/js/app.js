@@ -89,6 +89,8 @@
     resConfidence: $('resConfidence'),
     resStatus: $('resStatus'),
     resReplyText: $('resReplyText'),
+    detectionsWrap: $('detectionsWrap'),
+    resDetections: $('resDetections'),
     open3dBtn: $('open3dBtn'),
     downloadPdfBtn: $('downloadPdfBtn'),
     reviewFold: $('reviewFold'),
@@ -102,8 +104,11 @@
     linkViewerSelect: $('linkViewerSelect'),
     linkViewerBtn: $('linkViewerBtn'),
     approveBtn: $('approveBtn'),
+    deleteCaseBtn: $('deleteCaseBtn'),
     publicCodeBanner: $('publicCodeBanner'),
     chatLog: $('chatLog'),
+    conversationSelect: $('conversationSelect'),
+    deleteConversationBtn: $('deleteConversationBtn'),
     chatInput: $('chatInput'),
     chatSendBtn: $('chatSendBtn'),
     actionFeedback: $('actionFeedback'),
@@ -507,6 +512,8 @@
         target: c.body_region,
         publicCode: c.public_code,
         pdfUrl: `/api/cases/${c.case_id}/pdf`,
+        detections: c.detections,
+        volumeFindings: c.volume_findings,
       });
 
       if (role === 'admin') await loadAdminOptions(c);
@@ -517,7 +524,7 @@
     }
   }
 
-  function showResult({ caseId, patientCode, riskLevel, modality, region, confidence, status, replyText, target, publicCode, pdfUrl }) {
+  function showResult({ caseId, patientCode, riskLevel, modality, region, confidence, status, replyText, target, publicCode, pdfUrl, detections, volumeFindings }) {
     el.resultEmpty.classList.add('hidden');
     el.resultContent.classList.remove('hidden');
     showAlert(el.actionFeedback, '');
@@ -535,6 +542,30 @@
     el.resConfidence.textContent = confidence || '-';
     el.resStatus.textContent = status || '-';
     el.resReplyText.textContent = replyText || '-';
+
+    const dets = Array.isArray(detections) ? detections : [];
+    const vols = Array.isArray(volumeFindings) ? volumeFindings : [];
+    if (el.detectionsWrap && el.resDetections) {
+      const lines = [];
+      dets.forEach((d) => {
+        const bbox = Array.isArray(d.bbox) ? d.bbox.map((v) => Math.round(Number(v))).join(', ') : '-';
+        const conf = d.confidence != null ? ` (${Math.round(Number(d.confidence) * 100)}%)` : '';
+        lines.push(`<div>${escapeHtml(String(d.label || 'tổn thương'))}${conf} → [${bbox}]</div>`);
+      });
+      vols.forEach((f) => {
+        const voxel = Array.isArray(f.bbox_voxel) ? f.bbox_voxel.join(', ') : '-';
+        const mm = Array.isArray(f.bbox_mm) ? f.bbox_mm.map((v) => Number(v).toFixed(1)).join(', ') : null;
+        const conf = f.confidence != null ? ` (${Math.round(Number(f.confidence) * 100)}%)` : '';
+        lines.push(`<div>${escapeHtml(String(f.label || 'tổn thương'))}${conf} → voxel [${voxel}]${mm ? ` | mm [${mm}]` : ''}</div>`);
+      });
+      if (lines.length) {
+        el.resDetections.innerHTML = lines.join('');
+        el.detectionsWrap.classList.remove('hidden');
+      } else {
+        el.resDetections.innerHTML = '';
+        el.detectionsWrap.classList.add('hidden');
+      }
+    }
 
     if (pdfUrl && el.downloadPdfBtn) {
       el.downloadPdfBtn.href = pdfUrl;
@@ -581,7 +612,7 @@
   }
 
   async function handleFileUpload(file) {
-    if (!file) return;
+    if (!file) return false;
     showAlert(el.uploadError, '');
     showAlert(el.analyzeError, '');
     hideAutoDetectWarning();
@@ -601,8 +632,12 @@
         el.targetSelect.dataset.confidence = res.detected_confidence || 0;
         populateModalities(res.detected_target);
       } else {
-        populateModalities(el.targetSelect ? el.targetSelect.value : '');
-        el.targetSelect.dataset.confidence = 0;
+        // Không đoán: không xác định được nhóm thì bỏ chọn cũ, buộc người dùng chọn lại.
+        if (el.targetSelect) {
+          el.targetSelect.value = '';
+          el.targetSelect.dataset.confidence = 0;
+        }
+        populateModalities('');
       }
       if (res.detected_modality && el.modalitySelect) {
         const avail = (targets.find((x) => x.key === (res.detected_target || (el.targetSelect && el.targetSelect.value))) || {}).available_modalities || [];
@@ -619,8 +654,10 @@
       } else {
         hideAutoDetectWarning();
       }
+      return true;
     } catch (err) {
       showAlert(el.uploadError, err.message);
+      return false;
     }
 }
   function appendChatBubble(sender, text) {
@@ -664,9 +701,9 @@
       state.currentConversationId = res.conversation_id || null;
       state.currentCaseId = meta.medical_case_id || null;
 
-      if (res.attachment_path && role === 'admin') {
-        const clean = res.attachment_path.replace(/^\/+/, '');
-        el.previewImage.src = clean.startsWith('output/') ? `/${clean}` : `/output/${clean}`;
+      if (state.currentCaseId) {
+        // Dùng route ảnh có xác thực thay vì tự ghép URL từ đường dẫn tuyệt đối trên server.
+        showImageInViewport(`/api/cases/${state.currentCaseId}/image`, false);
       }
 
       const pc = meta.patient_code || el.patientCodeInput.value.trim() || 'WEB';
@@ -686,12 +723,15 @@
         replyText: res.reply_text,
         target: reg,
         pdfUrl: state.currentCaseId ? `/api/cases/${state.currentCaseId}/pdf` : null,
+        detections: meta.detections,
+        volumeFindings: meta.volume_findings,
       });
 
       if (role === 'admin' && el.chatLog) {
         el.chatLog.innerHTML = '';
         if (el.promptInput.value.trim()) appendChatBubble('user', el.promptInput.value.trim());
         appendChatBubble('assistant', res.reply_text);
+        await loadConversations(state.currentConversationId);
       }
       await loadCases();
     } catch (err) {
@@ -1027,6 +1067,79 @@
     } catch (err) { showAlert(el.actionFeedback, err.message, true); }
   });
 
+  el.deleteCaseBtn?.addEventListener('click', async () => {
+    if (!state.currentCaseId) return;
+    if (!confirm(`Xóa vĩnh viễn ca #${state.currentCaseId} cùng ảnh đã xử lý và báo cáo?`)) return;
+    try {
+      await api(`/api/cases/${state.currentCaseId}`, { method: 'DELETE' });
+      state.currentCaseId = null;
+      el.resultContent.classList.add('hidden');
+      el.resultEmpty.classList.remove('hidden');
+      await loadCases();
+    } catch (err) { showAlert(el.actionFeedback, err.message, true); }
+  });
+
+  async function loadConversations(selectId) {
+    if (!el.conversationSelect) return;
+    try {
+      const res = await api('/api/conversations');
+      const current = selectId ?? el.conversationSelect.value;
+      el.conversationSelect.innerHTML = '';
+      el.conversationSelect.appendChild(new Option('Hội thoại mới', ''));
+      (res.conversations || []).forEach((conv) => {
+        el.conversationSelect.appendChild(new Option(`${conv.title} (${conv.message_count})`, String(conv.id)));
+      });
+      if (current && [...el.conversationSelect.options].some((opt) => opt.value === String(current))) {
+        el.conversationSelect.value = String(current);
+      }
+      updateDeleteButton();
+    } catch (err) {
+      showAlert(el.actionFeedback, err.message, true);
+    }
+  }
+
+  function updateDeleteButton() {
+    if (el.deleteConversationBtn) el.deleteConversationBtn.disabled = !el.conversationSelect?.value;
+  }
+
+  function renderChatLog(messages) {
+    if (!el.chatLog) return;
+    el.chatLog.innerHTML = '';
+    if (!messages.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'Hội thoại chưa có tin nhắn.';
+      el.chatLog.appendChild(empty);
+      return;
+    }
+    messages.forEach((msg) => appendChatBubble(msg.sender, msg.text));
+  }
+
+  async function selectConversation() {
+    const convId = el.conversationSelect?.value;
+    state.currentConversationId = convId ? Number(convId) : null;
+    updateDeleteButton();
+    if (!convId) {
+      renderChatLog([]);
+      return;
+    }
+    const res = await api(`/api/conversations/${convId}`);
+    renderChatLog(res.conversation.messages || []);
+  }
+
+  async function deleteCurrentConversation() {
+    const convId = el.conversationSelect?.value;
+    if (!convId) return;
+    const label = el.conversationSelect.selectedOptions[0]?.textContent || `#${convId}`;
+    if (!confirm(`Xoá hội thoại "${label}"? Thao tác không thể hoàn tác.`)) return;
+    await api(`/api/conversations/${convId}`, { method: 'DELETE' });
+    if (String(state.currentConversationId) === String(convId)) {
+      state.currentConversationId = null;
+      renderChatLog([]);
+    }
+    await loadConversations();
+  }
+
   async function sendChatMessage() {
     const text = el.chatInput?.value.trim();
     if (!text) return;
@@ -1049,9 +1162,16 @@
   el.chatInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); sendChatMessage(); }
   });
+  el.conversationSelect?.addEventListener('change', () => {
+    selectConversation().catch((err) => showAlert(el.actionFeedback, err.message, true));
+  });
+  el.deleteConversationBtn?.addEventListener('click', () => {
+    deleteCurrentConversation().catch((err) => showAlert(el.actionFeedback, err.message, true));
+  });
 
   populateTargets();
   populateModalities(el.targetSelect ? el.targetSelect.value : '');
   loadStatus();
   loadCases();
+  if (el.conversationSelect) loadConversations();
 })();

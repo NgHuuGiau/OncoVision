@@ -1,5 +1,7 @@
 # Báo Cáo Tổng Quan Dự Án OncoVision
 
+> **Ảnh chụp lịch sử (2026-11-19), không phải inventory/trạng thái hiện tại.** Các số model, dung lượng, accuracy và readiness trong báo cáo này chưa được xác minh cho checkout hiện tại; tham khảo README và `models/model_catalog.json` để biết nguồn trạng thái đang dùng.
+
 **Ngày:** 2026-11-19  
 **Phiên bản:** Sau dọn dẹp và train detector mới
 
