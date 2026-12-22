@@ -1261,6 +1261,33 @@ class MedicalPipelineTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "NON_MEDICAL_IMAGE"):
                     analyzer.analyze_image(image_path, patient_code="BNCAT2", target_key="brain")
 
+    def test_explicit_grayscale_selection_skips_coco_false_positive(self) -> None:
+        """Chọn rõ target+modality xám thì không chặn vì COCO báo nhầm (clock trên MRI)."""
+        from medical.validator import detect_non_medical_image
+
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "brain_mri.png"
+            rng = np.random.default_rng(7)
+            gray = rng.integers(30, 200, (128, 128), dtype=np.uint8)
+            cv2.imwrite(str(path), np.stack([gray] * 3, axis=-1))
+            fake_coco = SimpleNamespace(
+                predict=lambda *_a, **_kw: [
+                    SimpleNamespace(names={0: "clock"}, boxes=[SimpleNamespace(cls=[0], conf=[0.75])])
+                ]
+            )
+            with patch("medical.validator._load_coco_guard_model", return_value=fake_coco):
+                self.assertIsNone(
+                    detect_non_medical_image(
+                        path,
+                        expected_modality="mri",
+                        expected_target="brain",
+                        explicit_medical_selection=True,
+                    )
+                )
+                self.assertIsNotNone(
+                    detect_non_medical_image(path, expected_modality="mri", expected_target="brain")
+                )
+
     def test_mucosa_image_not_rejected_for_low_person_confidence(self) -> None:
         """Ảnh niêm mạc (nội soi) không bị chặn chỉ vì COCO đoán 'person' độ tin cậy thấp."""
         from medical.validator import detect_non_medical_image

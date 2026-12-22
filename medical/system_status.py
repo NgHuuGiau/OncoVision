@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import sqlite3
 from dataclasses import dataclass, field
@@ -89,9 +91,13 @@ class _suppress_model_probe_logs:
         self._prev_registry = self._registry_logger.level
         self._volume_logger.setLevel(logging.ERROR)
         self._registry_logger.setLevel(logging.ERROR)
+        # torch.export in thông báo lỗi trực tiếp ra stderr; chỉ cần biết ready/not ready.
+        self._stderr_redirect = contextlib.redirect_stderr(io.StringIO())
+        self._stderr_redirect.__enter__()
         return self
 
     def __exit__(self, *args):
+        self._stderr_redirect.__exit__(*args)
         self._volume_logger.setLevel(self._prev_volume)
         self._registry_logger.setLevel(self._prev_registry)
 

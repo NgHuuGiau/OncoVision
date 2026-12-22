@@ -51,14 +51,18 @@ from medical.kidney_ct_research import (
     load_kidney_ct_research_model,
     predict_kidney_ct_slice,
 )
-from medical.lung_ct_research import load_lung_ct_research_model, predict_lung_ct_slice
 from medical.lung_ct_3d_research import (
     MAX_PATCH_BYTES as MAX_LUNG_CT_3D_PATCH_BYTES,
+)
+from medical.lung_ct_3d_research import (
     MAX_PATCH_VOXELS as MAX_LUNG_CT_3D_PATCH_VOXELS,
+)
+from medical.lung_ct_3d_research import (
     load_lung_ct_3d_research_model,
     predict_lung_ct_nodule_patch,
     validate_lung_ct_nodule_patch,
 )
+from medical.lung_ct_research import load_lung_ct_research_model, predict_lung_ct_slice
 from medical.pipeline import build_default_medical_analyzer_config
 from medical.pipeline.gate import check_allowed
 from medical.prostate_provicnet_research import (

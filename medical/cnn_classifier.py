@@ -52,7 +52,7 @@ def _build_backbone(name: str, pretrained: bool) -> tuple[nn.Module, int]:  # ty
     elif name.startswith("timm:"):
         import timm
         timm_name = name.split("timm:", 1)[1]
-        model: nn.Module = timm.create_model(timm_name, pretrained=pretrained, num_classes=0)
+        model = timm.create_model(timm_name, pretrained=pretrained, num_classes=0)
         feature_size = model.num_features
         model.reset_classifier(0)  # type: ignore[operator]
     elif name == "resnet18":

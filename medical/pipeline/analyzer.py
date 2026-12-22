@@ -245,6 +245,9 @@ class MedicalImageAnalyzer(VideoAnalysisMixin):
                 resolved_source,
                 expected_modality=requested_modality_key or validation.modality,
                 expected_target=requested_target_key,
+                explicit_medical_selection=(
+                    requested_target_key is not None and requested_modality_key is not None
+                ),
             )
             if non_medical_reason is not None:
                 raise ValueError(f"NON_MEDICAL_IMAGE: {non_medical_reason}")

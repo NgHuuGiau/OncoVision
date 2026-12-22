@@ -503,6 +503,7 @@ def detect_non_medical_image(
     *,
     expected_modality: str | None = None,
     expected_target: str | None = None,
+    explicit_medical_selection: bool = False,
 ) -> str | None:
     """Trả về lý do từ chối nếu ảnh 2D rõ ràng không phải ảnh y khoa, ngược lại trả về None.
     
@@ -565,12 +566,16 @@ def detect_non_medical_image(
     # when user explicitly selected grayscale target/modality
     # This avoids false positives like "clock" in brain MRI
     is_grayscale_image = channel_diff <= 5.0
-    if is_grayscale_image and expected_modality in _GRAYSCALE_MODALITIES and expected_target in _GRAYSCALE_ONLY_TARGETS:
-        # For grayscale images with grayscale target/modality, increase COCO confidence threshold
-        # to reduce false positives (e.g., "clock" in brain MRI) while still catching obvious non-medical
-        coco_conf_threshold = 0.70
-    else:
-        coco_conf_threshold = 0.40
+    is_grayscale_medical = (
+        is_grayscale_image
+        and expected_modality in _GRAYSCALE_MODALITIES
+        and expected_target in _GRAYSCALE_ONLY_TARGETS
+    )
+    if is_grayscale_medical and explicit_medical_selection:
+        # COCO guard báo nhầm trên ảnh xám y khoa thật (đo được "clock" tới 0.88
+        # trên MRI não E:/data), nên tin lựa chọn target+modality do người dùng chỉ định.
+        return None
+    coco_conf_threshold = 0.70 if is_grayscale_medical else 0.40
 
     coco_model = _load_coco_guard_model()
     if coco_model is not None:

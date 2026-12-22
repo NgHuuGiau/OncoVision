@@ -70,7 +70,7 @@ def validate_lung_ct_nodule_patch(
 def preprocess_lung_ct_nodule_patch(source: str | Path | np.ndarray) -> Any:
     """Match upstream loading and trilinear resize for a single nodule patch."""
     import torch
-    import torch.nn.functional as functional
+    from torch.nn import functional
 
     if isinstance(source, np.ndarray):
         volume = np.asarray(source, dtype=np.float32)
