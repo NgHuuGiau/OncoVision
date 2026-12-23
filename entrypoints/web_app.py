@@ -49,11 +49,12 @@ async def lifespan(_: FastAPI):
     logger.info("OncoVision Web Chat khoi dong...")
     get_auth_db().ensure_default_admin()
     try:
-        service = get_medical_service()
-        service.check_ready()
-        logger.info("Medical service san sang.")
+        get_medical_service()
+        # Model được chọn theo target/modality ở từng ca; không có "model mặc định"
+        # để kiểm tra sẵn sàng toàn cục lúc khởi động. Trạng thái chi tiết ở /api/status.
+        logger.info("Medical service khoi tao; model duoc chon theo target/modality khi phan tich.")
     except Exception as exc:
-        logger.warning("Medical service chua san sang: %s", exc)
+        logger.warning("Khong khoi tao duoc medical service: %s", exc)
     yield
 
 
