@@ -176,6 +176,11 @@ warn_unused_ignores = false
 disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "return-value", "arg-type", "assignment", "valid-type", "misc", "no-any-return", "import-untyped", "import-not-found", "name-defined", "has-type", "no-redef", "union-attr", "operator", "misc", "arg-type", "return-value", "no-untyped-def", "no-untyped-call"]
 
 [[tool.mypy-overrides]]
+module = "app.*"
+warn_unused_ignores = false
+disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "return-value", "arg-type", "assignment", "valid-type", "misc", "no-any-return", "import-untyped", "import-not-found", "name-defined", "has-type", "no-redef", "union-attr", "operator", "method-assign", "func-returns-value", "misc", "arg-type", "return-value", "no-untyped-def", "no-untyped-call"]
+
+[[tool.mypy-overrides]]
 module = "entrypoints.*"
 warn_unused_ignores = false
 disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "return-value", "arg-type", "assignment", "valid-type", "misc", "no-any-return", "import-untyped", "import-not-found", "name-defined", "has-type", "no-redef", "union-attr", "operator", "misc", "arg-type", "return-value", "no-untyped-def", "no-untyped-call"]

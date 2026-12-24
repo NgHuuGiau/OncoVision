@@ -27,3 +27,5 @@ reportlab>=4.0
 cryptography>=41.0
 # Build tool for desktop EXE (cx_Freeze) — required by scripts/setup_build.py
 cx_Freeze>=7.1
+# SAM (Segment Anything) used by medical/segmentation/models.py
+segment-anything>=1.0

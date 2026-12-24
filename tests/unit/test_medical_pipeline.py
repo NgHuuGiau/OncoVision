@@ -266,6 +266,40 @@ class MedicalPipelineTests(unittest.TestCase):
                 self.assertEqual(saved_mask["coordinate_system"].item(), "unknown")
             self.assertTrue(result.report_json_path.is_file())
 
+    def test_detector_only_slot_without_detections_returns_empty(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            detector = root / "models" / "cancers" / "lung" / "xray" / "detector.pt"
+            detector.parent.mkdir(parents=True)
+            detector.write_bytes(b"detector")
+            (detector.parent / "classifier.pt").write_bytes(b"uncatalogued")
+            analyzer = MedicalImageAnalyzer(
+                config=MedicalImageAnalyzerConfig(
+                    model_path=root / "missing.pt",
+                    target_model_root=root / "models" / "cancers",
+                    working_dir=root / "work",
+                    reports_dir=root / "reports",
+                    processed_dir=root / "normalized",
+                    overlay_dir=root / "overlay",
+                )
+            )
+            analyzer._active_target_key = "lung"
+            analyzer._active_modality = "xray"
+            analyzer._runtime_model_path = detector
+            backend = SimpleNamespace(predict=lambda **_kwargs: [])
+            with patch("medical.pipeline.analyzer.is_catalogued_model", side_effect=lambda path, *_args, **_kwargs: Path(path).resolve() == detector.resolve()), patch.object(
+                analyzer, "_load_default_backend", return_value=backend
+            ):
+                self.assertEqual(analyzer._detect_findings(np.zeros((32, 32, 3), dtype=np.uint8)), [])
+
+    def test_anatomical_volume_labels_are_not_malignant(self) -> None:
+        from medical.pipeline.volume_analysis import _is_anatomical_only
+
+        anatomical = [DetectionFinding("liver", 0.99, None), DetectionFinding("spleen", 0.9, None)]
+        self.assertTrue(_is_anatomical_only(anatomical))
+        self.assertFalse(_is_anatomical_only([DetectionFinding("liver", 0.99, None), DetectionFinding("lesion", 0.8, None)]))
+        self.assertFalse(_is_anatomical_only([]))
+
     def test_brain_fallback_rejects_non_brain_input(self) -> None:
         with TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "lung_ct_input.jpg"

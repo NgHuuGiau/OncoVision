@@ -126,14 +126,32 @@ def _sitk_volume(image: Any, *, modality: str | None = None) -> VolumeData:
     )
 
 
-def _normalized_tokens(path: Path) -> set[str]:
+def _token_sequence(text: str) -> tuple[str, ...]:
+    return tuple(token for token in re.split(r"[^a-z0-9]+", text.lower()) if token)
+
+
+def _normalized_tokens(path: Path) -> tuple[str, ...]:
     name = path.name.lower().removesuffix(".gz").removesuffix(".nii")
-    return {token for token in re.split(r"[^a-z0-9]+", name) if token}
+    return _token_sequence(name)
 
 
-def _dicom_series_tokens(files: tuple[str, ...] | list[str]) -> set[str]:
+def _best_modality_matches(items: list[tuple[Any, tuple[str, ...]]], modality: str) -> list[Any]:
+    required = _token_sequence(modality)
+    width = len(required)
+    matches = [
+        (item, len(tokens) - width)
+        for item, tokens in items
+        if any(tokens[index:index + width] == required for index in range(len(tokens) - width + 1))
+    ]
+    if not matches:
+        return []
+    fewest_extra = min(extra for _, extra in matches)
+    return [item for item, extra in matches if extra == fewest_extra]
+
+
+def _dicom_series_tokens(files: tuple[str, ...] | list[str]) -> tuple[str, ...]:
     if not files:
-        return set()
+        return ()
     try:
         import pydicom
 
@@ -141,10 +159,10 @@ def _dicom_series_tokens(files: tuple[str, ...] | list[str]) -> set[str]:
         text = " ".join(
             str(getattr(dataset, field, ""))
             for field in ("SeriesDescription", "ProtocolName", "SequenceName", "ContrastBolusAgent")
-        ).lower()
-        return {token for token in re.split(r"[^a-z0-9]+", text) if token}
+        )
+        return _token_sequence(text)
     except Exception:
-        return set()
+        return ()
 
 
 def load_medical_volume(
@@ -162,8 +180,9 @@ def load_medical_volume(
                     raise ValueError("Thư mục có nhiều NIfTI; manifest phải khai báo input_modalities theo đúng thứ tự.")
                 return load_medical_volume(nifti_files[0], max_voxels=max_voxels)
             channels: list[VolumeData] = []
+            nifti_items = [(candidate, _normalized_tokens(candidate)) for candidate in nifti_files]
             for modality in input_modalities:
-                matches = [candidate for candidate in nifti_files if modality in _normalized_tokens(candidate)]
+                matches = _best_modality_matches(nifti_items, modality)
                 if len(matches) != 1:
                     raise ValueError(f"Cần đúng một file NIfTI cho modality {modality!r}, tìm thấy {len(matches)}.")
                 channels.append(load_medical_volume(matches[0], max_voxels=max_voxels))
@@ -200,17 +219,18 @@ def load_medical_volume(
             selected = []
             used: set[str] = set()
             for modality in input_modalities:
-                matching_series = [
-                    (series_id, files)
+                unused = [
+                    (series_id, _dicom_series_tokens(files))
                     for series_id, files in series_files.items()
-                    if modality.lower() in _dicom_series_tokens(files) and series_id not in used
+                    if series_id not in used
                 ]
-                if len(matching_series) != 1:
+                matches = _best_modality_matches(unused, modality)
+                if len(matches) != 1:
                     raise ValueError(
-                        f"Cần đúng một DICOM series cho modality/phase {modality!r}, tìm thấy {len(matching_series)}."
+                        f"Cần đúng một DICOM series cho modality/phase {modality!r}, tìm thấy {len(matches)}."
                     )
-                used.add(matching_series[0][0])
-                selected.append(matching_series[0][1])
+                used.add(matches[0])
+                selected.append(series_files[matches[0]])
 
         volumes: list[VolumeData] = []
         for files in selected:
