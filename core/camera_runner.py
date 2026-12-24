@@ -285,7 +285,7 @@ class CameraDetector:
                 self.loaded_model, resolved_device = load_yolo_model(self.runtime)
                 self.runtime.resolved_device = resolved_device
                 self.runtime.active_model_name = self.loaded_model.model_name
-                dummy_frame = np.zeros((self.runtime.imgsz, self.runtime.imgsz, 3), dtype=np.uint8)
+                dummy_frame: np.ndarray = np.zeros((self.runtime.imgsz, self.runtime.imgsz, 3), dtype=np.uint8)
                 try:
                     self.loaded_model.model.predict(source=dummy_frame, verbose=False)
                 except Exception:
