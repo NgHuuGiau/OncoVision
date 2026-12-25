@@ -64,7 +64,7 @@ class TypingIndicator(QWidget):
             color = QColor(self.color)
             color.setAlpha(max(0, min(255, alpha)))
             painter.setBrush(color)
-            painter.drawEllipse(10 + i * 14, 12 + offset, 5, 5)
+            painter.drawEllipse(10 + i * 14, 12 + offset, 5, 5)  # type: ignore[call-overload]
 
 
 class HistoryItemWidget(QFrame):
