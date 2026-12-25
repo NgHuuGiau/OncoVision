@@ -14,13 +14,22 @@ from utils.env_loader import load_dotenv_file
 
 load_dotenv_file()
 
+from medical.cancer_model_registry import (
+    KEY_TO_DIR,
+    _file_sha256,
+    get_model_catalog_path,
+    modality_key,
+    probe_runtime_capability,
+)
 from medical.case_manifest import load_case_manifest
 from medical.case_payloads import build_case_export_payload, build_detection_metadata
+from medical.classifier import UltralyticsClassifierModel, load_medical_classifier
 from medical.cli_helpers import print_medical_status_block
 from medical.clinical_validation import (
     build_independent_validation_report,
     plan_binary_validation_sample_size,
 )
+from medical.cnn_classifier import is_cnn_classifier_path, load_cnn_classifier
 from medical.compliance import MEDICAL_DISCLAIMER
 from medical.dataset_manifest import split_dataset_by_patient, validate_dataset_manifest
 from medical.output_management import _medical_output_directories
@@ -115,6 +124,40 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate_det.add_argument("--iou", type=float, default=0.5, help="Ngưỡng IoU ghép dự đoán và ground truth.")
     evaluate_det.add_argument("--imgsz", type=int, default=640)
     evaluate_det.add_argument("--output", default=None, help="Lưu JSON báo cáo; bỏ trống thì in ra stdout.")
+
+    add_model = subparsers.add_parser(
+        "add-model",
+        help="Thêm checkpoint vào catalog local: tính hash, nạp thử, đọc nhãn, ghi entry 'chưa kiểm chứng'.",
+    )
+    add_model.add_argument("--file", required=True, help="Đường dẫn checkpoint (.pt, .pt2, .onnx).")
+    add_model.add_argument("--target", required=True, help="Nhóm ung thư (ví dụ: brain, breast, lung).")
+    add_model.add_argument(
+        "--kind",
+        required=True,
+        choices=["classifier", "detector", "volume"],
+        help="Loại model: classifier, detector, volume.",
+    )
+    add_model.add_argument("--modality", required=True, help="Modality (ví dụ: mri, ct, xray, ultrasound).")
+    add_model.add_argument(
+        "--license",
+        required=True,
+        help="Tên license (phải khác unknown/unverified/unspecified/n/a).",
+    )
+    add_model.add_argument(
+        "--license-evidence",
+        required=True,
+        help="URL HTTPS tới license/model card.",
+    )
+    add_model.add_argument(
+        "--repo",
+        default="local://user",
+        help="Nguồn model (mặc định: local://user).",
+    )
+    add_model.add_argument(
+        "--catalog",
+        default=None,
+        help="Đường dẫn catalog JSON (mặc định: models/model_catalog.local.json qua ONCOVISION_MODEL_CATALOG).",
+    )
     return parser
 
 
@@ -392,7 +435,124 @@ def main() -> int:
         print(detector_report["note"])
         return 0
 
+    if args.command == "add-model":
+        return add_model_command(args)
+
     return 2
+
+
+def add_model_command(args) -> int:
+    """Thêm checkpoint vào catalog local: tính hash, nạp thử, đọc nhãn, ghi entry 'chưa kiểm chứng'."""
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+
+    source = Path(args.file)
+    if not source.is_file():
+        print(f"Lỗi: không tìm thấy file {args.file}")
+        return 1
+
+    if args.target not in KEY_TO_DIR:
+        print(f"Lỗi: target '{args.target}' không hợp lệ.")
+        return 1
+
+    if modality_key(args.modality) is None:
+        print(f"Lỗi: modality '{args.modality}' không hợp lệ.")
+        return 1
+
+    # 1. Tính SHA256
+    sha256 = _file_sha256(source)
+
+    # 2. Nạp thử runtime
+    ok, reason = probe_runtime_capability(source, args.kind, target=args.target)
+    probe_ok = bool(ok)
+    if not probe_ok:
+        print(f"Cảnh báo: không nạp được model runtime: {reason}")
+
+    # 3. Đọc nhãn từ model
+    labels: list[str] = []
+    try:
+        if args.kind == "detector":
+            from ultralytics import YOLO
+
+            model = YOLO(str(source))
+            names = getattr(model, "names", None)
+            if isinstance(names, dict):
+                labels = [str(v) for v in names.values()]
+            elif isinstance(names, (list, tuple)):
+                labels = [str(v) for v in names]
+        elif args.kind == "classifier":
+            if is_cnn_classifier_path(source):
+                wrapper = load_cnn_classifier(source, use_cache=False)
+                labels = [str(v) for v in getattr(wrapper, "class_labels", []) or []]
+            else:
+                loaded = load_medical_classifier(source)
+                if isinstance(loaded, UltralyticsClassifierModel):
+                    loaded.predict(np.zeros((320, 320, 3), dtype=np.uint8), top_k=1)
+                labels = [str(v) for v in getattr(loaded, "class_labels", []) or []]
+    except Exception:
+        labels = []
+
+    # 4. Xây dựng entry (chưa kiểm chứng)
+    entry = {
+        "target": args.target,
+        "kind": args.kind,
+        "modality": args.modality,
+        "repo": args.repo,
+        "file": str(source),
+        "sha256": sha256,
+        "license": args.license,
+        "license_evidence": args.license_evidence,
+        "labels": labels,
+        "evaluation": {
+            "dataset": "user-local",
+            "modality": args.modality,
+            "patient_split": False,
+            "metrics": {},
+            "report_sha256": "0" * 64,
+            "report_url": "",
+        },
+        "status": "unverified",
+        "probe_ok": probe_ok,
+    }
+
+    # 5. Đọc/ghi catalog
+    catalog_path = Path(args.catalog) if args.catalog else get_model_catalog_path()
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    if catalog_path.is_file():
+        try:
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            catalog = {"version": 5, "entries": []}
+    else:
+        catalog = {"version": 5, "entries": []}
+
+    if not isinstance(catalog, dict):
+        catalog = {"version": 5, "entries": []}
+    if "entries" not in catalog or not isinstance(catalog["entries"], list):
+        catalog["entries"] = []
+
+    # Kiểm tra trùng hash
+    for existing in catalog["entries"]:
+        if existing.get("sha256") == sha256:
+            print(f"Lỗi: checkpoint với hash {sha256} đã có trong catalog.")
+            return 1
+
+    catalog["entries"].append(entry)
+    catalog_path.write_text(
+        json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    print(f"Đã thêm model vào catalog: {catalog_path}")
+    print(f"  target={args.target} kind={args.kind} modality={args.modality}")
+    print(f"  sha256={sha256}")
+    print(f"  labels={labels}")
+    print(
+        "  status=unverified (chưa kiểm chứng — cần đơn vị độc lập phê duyệt trước khi dùng lâm sàng)"
+    )
+    return 0
 
 
 if __name__ == "__main__":

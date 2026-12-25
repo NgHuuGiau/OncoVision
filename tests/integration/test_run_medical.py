@@ -51,7 +51,7 @@ class RunMedicalTests(unittest.TestCase):
         command_action = next(action for action in parser._actions if action.dest == "command")
         self.assertEqual(
             set(command_action.choices),
-            {"analyze", "validate-image", "validate-cohort", "plan-validation", "validate-dataset", "split-dataset", "evaluate", "evaluate-detector", "status", "report", "history", "show-case", "export-case", "delete-case", "cleanup-output", "backup-db"},
+            {"analyze", "validate-image", "validate-cohort", "plan-validation", "validate-dataset", "split-dataset", "evaluate", "evaluate-detector", "status", "report", "history", "show-case", "export-case", "delete-case", "cleanup-output", "backup-db", "add-model"},
         )
         for command in ("train", "train-all", "train-modality", "audit-dataset", "active-learning"):
             with self.subTest(command=command), self.assertRaises(SystemExit):

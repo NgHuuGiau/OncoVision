@@ -152,8 +152,9 @@ alembic/
 # Config files (local only)
 config/settings.py
 
-# Build scripts
+# Build scripts (keep audit_local_models.py so tests can import it)
 scripts/*.py
+!scripts/audit_local_models.py
 scripts/archive/
 
 # Database migration utility

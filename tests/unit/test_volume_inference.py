@@ -132,5 +132,27 @@ class VolumeInferenceTests(unittest.TestCase):
             self.assertEqual(volume.modality, "MRI")
 
 
+    def test_load_multimodal_nifti_matches_multiword_modality_phases(self) -> None:
+        import nibabel as nib
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            affine = np.diag([1.0, 1.0, 1.0, 1.0])
+            for index, name in enumerate(("case_MRI baseline.nii.gz", "case_MRI after CE.nii.gz", "case_MRI after CE 2.nii.gz")):
+                nib.save(
+                    nib.Nifti1Image(np.full((5, 6, 7), index, dtype=np.float32), affine),
+                    root / name,
+                )
+
+            volume = load_medical_volume(
+                root,
+                input_modalities=("mri baseline", "mri after ce", "mri after ce 2"),
+            )
+
+            self.assertEqual(volume.array.shape, (3, 7, 6, 5))
+            self.assertEqual([float(volume.array[channel, 0, 0, 0]) for channel in range(3)], [0.0, 1.0, 2.0])
+            self.assertEqual(volume.modality, "MRI")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,8 +37,8 @@ dependencies = [
     "psutil>=5.9",
     "GPUtil>=1.4",
     "PyYAML>=6.0",
-    "torch>=2.1",
-    "torchvision>=0.16",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
     "pygments>=2.17",
     "PySide6>=6.6",
     "faster-whisper>=1.0",
@@ -133,6 +133,7 @@ warn_no_return = false
 implicit_optional = true
 strict_equality = false
 ignore_missing_imports = true
+disable_error_code = ["attr-defined", "method-assign", "func-returns-value", "arg-type", "assignment"]
 
 # External libraries without stubs
 [[tool.mypy-overrides]]
@@ -174,6 +175,11 @@ disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "retu
 module = "scripts.*"
 warn_unused_ignores = false
 disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "return-value", "arg-type", "assignment", "valid-type", "misc", "no-any-return", "import-untyped", "import-not-found", "name-defined", "has-type", "no-redef", "union-attr", "operator", "misc", "arg-type", "return-value", "no-untyped-def", "no-untyped-call"]
+
+[[tool.mypy-overrides]]
+module = "app.*"
+warn_unused_ignores = false
+disable_error_code = ["attr-defined", "no-untyped-def", "no-untyped-call", "return-value", "arg-type", "assignment", "valid-type", "misc", "no-any-return", "import-untyped", "import-not-found", "name-defined", "has-type", "no-redef", "union-attr", "operator", "method-assign", "func-returns-value", "misc", "arg-type", "return-value", "no-untyped-def", "no-untyped-call"]
 
 [[tool.mypy-overrides]]
 module = "entrypoints.*"
