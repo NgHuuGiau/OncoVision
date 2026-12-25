@@ -11,7 +11,6 @@ services:
       - "127.0.0.1:${ONCOVISION_PORT:-8000}:8000"
     volumes:
       - ../models:/app/models:ro
-      - ../models/model_catalog.local.json:/app/models/model_catalog.local.json:ro
       - ../assets:/app/assets:ro
       - ../config:/app/config:ro
       - oncovision_output:/app/output
@@ -25,7 +24,7 @@ services:
       ONCOVISION_SESSION_SECRET: ${ONCOVISION_SESSION_SECRET:-}
       ONCOVISION_COOKIE_SECURE: ${ONCOVISION_COOKIE_SECURE:-0}
       ONCOVISION_ALLOW_DEFAULT_ADMIN: ${ONCOVISION_ALLOW_DEFAULT_ADMIN:-0}
-      ONCOVISION_MODEL_CATALOG: ${ONCOVISION_MODEL_CATALOG:-/app/models/model_catalog.local.json}
+      ONCOVISION_MODEL_CATALOG: ${ONCOVISION_MODEL_CATALOG:-/app/models/model_catalog.json}
       ONCOVISION_DEMO: ${ONCOVISION_DEMO:-0}
     restart: unless-stopped
     healthcheck:
