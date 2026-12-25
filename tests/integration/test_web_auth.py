@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -63,7 +65,7 @@ class WebAuthTests(unittest.TestCase):
         self.csrf = self.login("admin01", "AdminPassword123!")
 
     def tearDown(self) -> None:
-        self.temp_dir.cleanup()
+        shutil.rmtree(self.temp_dir.name, ignore_errors=True)
 
     def login(self, username: str, password: str) -> str:
         page = self.client.get("/login")
@@ -429,6 +431,98 @@ class WebAuthMainTests(unittest.TestCase):
             with patch.object(sys, "argv", argv), patch("getpass.getpass", side_effect=["ValidAdminPass123!", "DifferentPass123!"]):
                 self.assertEqual(web_auth.main(), 1)
             self.assertEqual(WebAuthDatabase(db_path).list_users(), [])
+
+
+class SeedDemoUsersTests(unittest.TestCase):
+    """Test viec tao 3 tai khoan mẫu bang ONCOVISION_SEED_DEMO_USERS=1."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "onco.db"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir.name, ignore_errors=True)
+
+    def _env(self, **kwargs: str) -> dict[str, str]:
+        env = dict(os.environ)
+        env.update(kwargs)
+        return env
+
+    def test_hash_password_accepts_10_char_for_seed(self) -> None:
+        """Mat khau 10 ky tu duoc chap nhan khi min_length=10 (chi cho 3 tk mau)."""
+        h = hash_password("OncoVision", min_length=10)
+        self.assertTrue(verify_password("OncoVision", h))
+        with self.assertRaises(ValueError):
+            hash_password("OncoVision")  # mac dinh can 12 ky tu
+
+    def _password_hash_for(self, username: str) -> str | None:
+        import sqlite3
+
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT password_hash FROM web_users WHERE username = ?", (username,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def test_ensure_default_admin_creates_three_accounts(self) -> None:
+        """ONCOVISION_SEED_DEMO_USERS=1 tao 3 tk: admin, clinician, viewer."""
+        from app.web_auth import WebAuthDatabase
+
+        with patch.dict(os.environ, {"ONCOVISION_SEED_DEMO_USERS": "1", "ONCOVISION_ENV": "development"}, clear=False):
+            auth_db = WebAuthDatabase(self.db_path)
+            created = auth_db.ensure_default_admin()
+            self.assertIsNotNone(created)
+
+            users = {u.username: u for u in auth_db.list_users()}
+            self.assertEqual(set(users), {"admin", "clinician", "viewer"})
+            self.assertEqual(users["admin"].role, "admin")
+            self.assertEqual(users["clinician"].role, "clinician")
+            self.assertEqual(users["viewer"].role, "viewer")
+            for u in users.values():
+                self.assertFalse(u.must_change_credentials)
+                pw_hash = self._password_hash_for(u.username)
+                self.assertIsNotNone(pw_hash)
+                self.assertTrue(verify_password("OncoVision@2026", pw_hash))
+
+    def test_ensure_default_admin_does_not_overwrite_existing(self) -> None:
+        """Khong tao neu da co user ton tai."""
+        from app.web_auth import WebAuthDatabase
+
+        auth_db = WebAuthDatabase(self.db_path)
+        auth_db.create_user(
+            "existing", hash_password("ExistingPass123!"), "viewer",
+            hash_recovery_code("EXIST1"), "e@x.com",
+        )
+
+        with patch.dict(os.environ, {"ONCOVISION_SEED_DEMO_USERS": "1"}, clear=False):
+            created = auth_db.ensure_default_admin()
+            self.assertIsNone(created)
+            users = [u.username for u in auth_db.list_users()]
+            self.assertEqual(users, ["existing"])
+
+    def test_ensure_default_admin_skips_without_seed(self) -> None:
+        """Khong co ONCOVISION_SEED_DEMO_USERS=1 thi khong tao."""
+        from app.web_auth import WebAuthDatabase
+
+        with patch.dict(os.environ, {}, clear=True):
+            auth_db = WebAuthDatabase(self.db_path)
+            created = auth_db.ensure_default_admin()
+            self.assertIsNone(created)
+            self.assertEqual(auth_db.list_users(), [])
+
+    def test_ensure_default_admin_skips_in_production(self) -> None:
+        """ONCOVISION_ENV=production khong duoc tao tai khoan mau."""
+        from app.web_auth import WebAuthDatabase
+
+        with patch.dict(
+            os.environ,
+            {"ONCOVISION_SEED_DEMO_USERS": "1", "ONCOVISION_ENV": "production"},
+            clear=False,
+        ):
+            auth_db = WebAuthDatabase(self.db_path)
+            created = auth_db.ensure_default_admin()
+            self.assertIsNone(created)
+            self.assertEqual(auth_db.list_users(), [])
 
 
 if __name__ == "__main__":
