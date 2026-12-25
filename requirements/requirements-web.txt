@@ -11,8 +11,8 @@ nibabel>=5.0
 psutil>=5.9
 GPUtil>=1.4
 PyYAML>=6.0
-torch>=2.1
-torchvision>=0.16
+torch==2.8.0
+torchvision==0.23.0
 pygments>=2.17
 simpleitk>=2.2.0
 fastapi>=0.110.0

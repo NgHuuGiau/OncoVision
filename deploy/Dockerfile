@@ -32,7 +32,7 @@ COPY requirements/requirements-web.txt .
 RUN pip install --no-cache-dir \
     --index-url https://pypi.org/simple \
     --extra-index-url https://download.pytorch.org/whl/cpu \
-    "torch==2.15.0+cpu" "torchvision==0.29.2+cpu" && \
+    "torch==2.8.0+cpu" "torchvision==0.23.0+cpu" && \
     pip install --no-cache-dir -r requirements-web.txt
 
 # Copy source code (after pip for better layer caching)
