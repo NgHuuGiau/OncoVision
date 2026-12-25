@@ -52,9 +52,10 @@ class WebUser:
     session_version: int = 0
 
 
-def hash_password(password: str) -> str:
-    if len(password) < PASSWORD_MIN_LENGTH:
-        raise ValueError(f"Mật khẩu phải có ít nhất {PASSWORD_MIN_LENGTH} ký tự.")
+def hash_password(password: str, *, min_length: int | None = None) -> str:
+    required = min_length if min_length is not None else PASSWORD_MIN_LENGTH
+    if len(password) < required:
+        raise ValueError(f"Mật khẩu phải có ít nhất {required} ký tự.")
     if len(password) > PASSWORD_MAX_LENGTH:
         raise ValueError(f"Mật khẩu không được dài quá {PASSWORD_MAX_LENGTH} ký tự.")
     salt = secrets.token_bytes(16)
@@ -228,14 +229,19 @@ class WebAuthDatabase:
             raise ValueError("Tên đăng nhập đã tồn tại.") from exc
 
     def ensure_default_admin(self, *, force: bool = False) -> int | None:
-        """Tạo tài khoản admin mặc định nếu chưa có tài khoản nào.
+        """Tạo 3 tài khoản mẫu nếu chưa có tài khoản nào.
 
-        Args:
-            force: Nếu True, tạo admin mặc định dù có rủi ro security.
-                   Nếu False (mặc định), chỉ tạo khi môi trường cho phép
-                   (development mode hoặc biến môi trường ONCOVISION_ALLOW_DEFAULT_ADMIN=1).
+        Chỉ tạo khi biến môi trường ONCOVISION_SEED_DEMO_USERS=1 và không phải
+        môi trường production. Không tạo trong production.
 
-        Mật khẩu 'adminadminad' (12 ký tự) sẽ bị ép đổi khi đăng nhập đầu tiên.
+        3 tài khoản mẫu (chỉ dùng để test trên máy local):
+          - admin / OncoVision   (quyền admin)
+          - clinician / OncoVision (quyền clinician)
+          - viewer / OncoVision  (quyền viewer)
+
+        Mật khẩu 'OncoVision' dài 10 ký tự, được bỏ qua quy định tối thiểu 12
+        ký tự chỉ cho 3 tài khoản mẫu này. Không ép đổi mật khẩu, không ghi đè
+        tài khoản đã tồn tại.
         """
         import os
 
@@ -244,40 +250,35 @@ class WebAuthDatabase:
             if count > 0:
                 return None
 
-        # Kiểm tra an toàn: chỉ tạo default admin khi được yêu cầu rõ ràng (force / env / demo mode)
-        # KHÔNG tự tạo mặc định trong development — tránh ai cũng biết mật khẩu adminadminad.
-        allow_default = os.environ.get("ONCOVISION_ALLOW_DEFAULT_ADMIN", "").lower() == "1"
-        demo_mode = os.environ.get("ONCOVISION_DEMO", "").lower() == "1"
-        is_dev = os.environ.get("ONCOVISION_ENV", "").lower() not in {"prod", "production"}
+        seed_demo = os.environ.get("ONCOVISION_SEED_DEMO_USERS", "").lower() == "1"
+        is_production = os.environ.get("ONCOVISION_ENV", "").lower() in {"prod", "production"}
 
-        if not force and not allow_default and not demo_mode:
+        if not force and not seed_demo:
             logger.warning(
-                "Chưa tạo default admin: cần ONCOVISION_ALLOW_DEFAULT_ADMIN=1, "
-                "ONCOVISION_DEMO=1 hoặc force=True."
+                "Chưa tạo tài khoản mẫu: cần ONCOVISION_SEED_DEMO_USERS=1 hoặc force=True."
             )
             return None
 
-        if not is_dev:
-            logger.warning(
-                "Tạo default admin trong production — không an toàn. "
-                "Hãy đổi mật khẩu ngay sau khi đăng nhập lần đầu."
-            )
+        if is_production:
+            logger.warning("Không tạo tài khoản mẫu trong môi trường production.")
+            return None
 
-        # Tạo 3 tài khoản demo: admin / clinician / viewer (mật khẩu mặc định 12 ký tu)
-        demo_accounts = [
-            ("admin", "adminadminad", "admin"),
-            ("clinician", "clinicianadmin", "clinician"),
-            ("viewer", "vieweradminad", "viewer"),
+        # 3 tài khoản mẫu (mật khẩu 10 ký tự, được bỏ qua quy tắc 12 ký tự chỉ cho 3 tk này)
+        seed_accounts = [
+            ("admin", "OncoVision", "admin", "admin@demo.local"),
+            ("clinician", "OncoVision", "clinician", "clinician@demo.local"),
+            ("viewer", "OncoVision", "viewer", "viewer@demo.local"),
         ]
         created_ids = []
-        for username, password, role in demo_accounts:
-            admin_hash = hash_password(password)  # Mật khẩu mặc định 12 ký tự
+        for username, password, role, email in seed_accounts:
+            # Bỏ qua quy định tối thiểu 12 ký tự chỉ cho 3 tài khoản mẫu này.
+            password_hash = hash_password(password, min_length=10)
             try:
                 with self._connect() as conn:
                     cur = conn.execute(
                         "INSERT INTO web_users (username, password_hash, role, email, must_change_credentials) "
-                        "VALUES (?, ?, ?, ?, 1)",
-                        (username, admin_hash, role, f"{username}@demo.local"),
+                        "VALUES (?, ?, ?, ?, 0)",
+                        (username, password_hash, role, email),
                     )
                     created_ids.append(int(cur.lastrowid))
             except sqlite3.IntegrityError:
