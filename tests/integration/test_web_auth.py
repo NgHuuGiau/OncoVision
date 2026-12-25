@@ -482,7 +482,7 @@ class SeedDemoUsersTests(unittest.TestCase):
                 self.assertFalse(u.must_change_credentials)
                 pw_hash = self._password_hash_for(u.username)
                 self.assertIsNotNone(pw_hash)
-                self.assertTrue(verify_password("OncoVision", pw_hash))
+                self.assertTrue(verify_password("OncoVision@2026", pw_hash))
 
     def test_ensure_default_admin_does_not_overwrite_existing(self) -> None:
         """Khong tao neu da co user ton tai."""

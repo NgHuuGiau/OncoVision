@@ -235,13 +235,12 @@ class WebAuthDatabase:
         môi trường production. Không tạo trong production.
 
         3 tài khoản mẫu (chỉ dùng để test trên máy local):
-          - admin / OncoVision   (quyền admin)
-          - clinician / OncoVision (quyền clinician)
-          - viewer / OncoVision  (quyền viewer)
+          - admin / OncoVision@2026   (quyền admin)
+          - clinician / OncoVision@2026 (quyền clinician)
+          - viewer / OncoVision@2026  (quyền viewer)
 
-        Mật khẩu 'OncoVision' dài 10 ký tự, được bỏ qua quy định tối thiểu 12
-        ký tự chỉ cho 3 tài khoản mẫu này. Không ép đổi mật khẩu, không ghi đè
-        tài khoản đã tồn tại.
+        Mật khẩu 'OncoVision@2026' dài 14 ký tự, đủ yêu cầu tối thiểu 12 ký tự.
+        Không ép đổi mật khẩu, không ghi đè tài khoản đã tồn tại.
         """
         import os
 
@@ -263,16 +262,15 @@ class WebAuthDatabase:
             logger.warning("Không tạo tài khoản mẫu trong môi trường production.")
             return None
 
-        # 3 tài khoản mẫu (mật khẩu 10 ký tự, được bỏ qua quy tắc 12 ký tự chỉ cho 3 tk này)
+        # 3 tài khoản mẫu (mật khẩu 14 ký tự, đủ yêu cầu tối thiểu 12 ký tự)
         seed_accounts = [
-            ("admin", "OncoVision", "admin", "admin@demo.local"),
-            ("clinician", "OncoVision", "clinician", "clinician@demo.local"),
-            ("viewer", "OncoVision", "viewer", "viewer@demo.local"),
+            ("admin", "OncoVision@2026", "admin", "admin@demo.local"),
+            ("clinician", "OncoVision@2026", "clinician", "clinician@demo.local"),
+            ("viewer", "OncoVision@2026", "viewer", "viewer@demo.local"),
         ]
         created_ids = []
         for username, password, role, email in seed_accounts:
-            # Bỏ qua quy định tối thiểu 12 ký tự chỉ cho 3 tài khoản mẫu này.
-            password_hash = hash_password(password, min_length=10)
+            password_hash = hash_password(password)
             try:
                 with self._connect() as conn:
                     cur = conn.execute(

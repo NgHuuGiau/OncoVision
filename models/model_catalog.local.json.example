@@ -1,0 +1,7 @@
+{
+  "version": 5,
+  "description": "Mẫu catalog local — sao chép sang models/model_catalog.local.json và điền model của bạn.",
+  "updated": "2026-12-25",
+  "admission_policy": "Mỗi entry cần license evidence URL, checkpoint SHA256, target-modality, labels đã xác minh, và báo cáo đánh giá tách theo bệnh nhân (report URL + SHA256). Runtime chỉ nạp model đã admission (hash xác minh).",
+  "entries": []
+}
