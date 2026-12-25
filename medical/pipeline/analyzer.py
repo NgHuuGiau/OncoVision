@@ -1066,10 +1066,14 @@ class MedicalImageAnalyzer(VideoAnalysisMixin):
                 yolo_detections = [d for d in yolo_detections if d.confidence >= min_conf]
                 return yolo_detections
             if cnn_wrapper is None:
-                # Detector không thấy gì: vẫn thử classifier nếu có file model classifier
-                # (model dạng centroid/ultralytics không phải CNN wrapper).
-                classifier_file = self._active_model_path()
-                if classifier_file is None or not Path(classifier_file).is_file():
+                # Detector không thấy gì: vẫn thử classifier nếu slot classifier được admission.
+                classifier_path = (
+                    self._target_paths(self._active_target_key, self._active_modality)["classifier"]
+                    if self._active_target_key is not None else None
+                )
+                if classifier_path is None or not classifier_path.is_file() or not self._is_catalogued_model(
+                    classifier_path, "classifier"
+                ):
                     return yolo_detections or []
         if cnn_wrapper is not None:
             cnn_predictions = cnn_wrapper.predict(image, top_k=max(1, self.config.analyze_topk), tta=self.config.cnn_tta)
@@ -1623,7 +1627,10 @@ class MedicalImageAnalyzer(VideoAnalysisMixin):
             pass
 
     def _load_classifier(self) -> MedicalClassifierModel:
-        model_path = self._active_model_path()
+        model_path = (
+            self._target_paths(self._active_target_key, self._active_modality)["classifier"]
+            if self._active_target_key is not None else self._active_model_path()
+        )
         if not self._is_catalogued_model(model_path, "classifier"):
             raise FileNotFoundError(f"Checkpoint classifier chưa được admission/hash xác minh: {model_path}")
         if self._classifier_model is None or self._classifier_model_path != model_path:

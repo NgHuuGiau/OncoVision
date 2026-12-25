@@ -24,6 +24,19 @@ from medical.volume_inference import (
 
 ProgressCallback = Callable[[str, float], None] | None
 
+# TotalSegmentator/atlas labels describe organs, not oncological lesions.
+_ANATOMY_LABELS = frozenset({
+    "spleen", "kidney_right", "kidney_left", "gallbladder", "liver", "stomach", "pancreas",
+    "adrenal_gland_right", "adrenal_gland_left", "lung_upper_lobe_left", "lung_lower_lobe_left",
+    "lung_upper_lobe_right", "lung_middle_lobe_right", "lung_lower_lobe_right", "esophagus",
+    "trachea", "thyroid_gland", "small_bowel", "duodenum", "colon", "urinary_bladder",
+    "prostate", "kidney_cyst_left", "kidney_cyst_right",
+})
+
+
+def _is_anatomical_only(detections: list[DetectionFinding]) -> bool:
+    return bool(detections) and all(item.label.strip().lower() in _ANATOMY_LABELS for item in detections)
+
 
 class VolumeAnalysisHost(Protocol):
     config: MedicalImageAnalyzerConfig
@@ -125,8 +138,20 @@ def analyze_volume(
         }
         for item in inference.findings
     ]
-    risk_level, suspected_malignant, recommendation, average_confidence = host._classify_findings(detections)
+    anatomical_only = _is_anatomical_only(detections)
+    if anatomical_only:
+        risk_level = "uncertain"
+        suspected_malignant = False
+        average_confidence = sum(item.confidence for item in detections) / len(detections)
+        recommendation = (
+            "Model 3D chỉ phân đoạn cấu trúc giải phẫu, không phải mô hình phát hiện ung thư. "
+            "Không dùng các nhãn này để kết luận có hay không tổn thương ác tính; cần bác sĩ đánh giá."
+        )
+    else:
+        risk_level, suspected_malignant, recommendation, average_confidence = host._classify_findings(detections)
     warnings = sorted(set(validation.quality_warnings))
+    if anatomical_only:
+        warnings.append("Model 3D chỉ trả về nhãn giải phẫu, không có nhãn tổn thương ung thư.")
     if not volume_findings:
         warnings.append("Model 3D không trả về vùng tổn thương vượt ngưỡng segmentation.")
     elapsed = time.monotonic() - started_at
