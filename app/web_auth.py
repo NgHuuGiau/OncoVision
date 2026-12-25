@@ -244,14 +244,16 @@ class WebAuthDatabase:
             if count > 0:
                 return None
 
-        # Kiểm tra an toàn: chỉ tạo default admin khi được yêu cầu rõ ràng (force / env)
+        # Kiểm tra an toàn: chỉ tạo default admin khi được yêu cầu rõ ràng (force / env / demo mode)
         # KHÔNG tự tạo mặc định trong development — tránh ai cũng biết mật khẩu adminadminad.
         allow_default = os.environ.get("ONCOVISION_ALLOW_DEFAULT_ADMIN", "").lower() == "1"
+        demo_mode = os.environ.get("ONCOVISION_DEMO", "").lower() == "1"
         is_dev = os.environ.get("ONCOVISION_ENV", "").lower() not in {"prod", "production"}
 
-        if not force and not allow_default:
+        if not force and not allow_default and not demo_mode:
             logger.warning(
-                "Chưa tạo default admin: cần ONCOVISION_ALLOW_DEFAULT_ADMIN=1 hoặc force=True."
+                "Chưa tạo default admin: cần ONCOVISION_ALLOW_DEFAULT_ADMIN=1, "
+                "ONCOVISION_DEMO=1 hoặc force=True."
             )
             return None
 
@@ -261,17 +263,26 @@ class WebAuthDatabase:
                 "Hãy đổi mật khẩu ngay sau khi đăng nhập lần đầu."
             )
 
-        admin_hash = hash_password("adminadminad")  # Mật khẩu mặc định 12 ký tự
-        try:
-            with self._connect() as conn:
-                cur = conn.execute(
-                    "INSERT INTO web_users (username, password_hash, role, must_change_credentials) "
-                    "VALUES (?, ?, 'admin', 1)",
-                    ("admin", admin_hash),
-                )
-                return int(cur.lastrowid)
-        except sqlite3.IntegrityError:
-            return None
+        # Tạo 3 tài khoản demo: admin / clinician / viewer (mật khẩu mặc định 12 ký tu)
+        demo_accounts = [
+            ("admin", "adminadminad", "admin"),
+            ("clinician", "clinicianadmin", "clinician"),
+            ("viewer", "vieweradminad", "viewer"),
+        ]
+        created_ids = []
+        for username, password, role in demo_accounts:
+            admin_hash = hash_password(password)  # Mật khẩu mặc định 12 ký tự
+            try:
+                with self._connect() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO web_users (username, password_hash, role, email, must_change_credentials) "
+                        "VALUES (?, ?, ?, ?, 1)",
+                        (username, admin_hash, role, f"{username}@demo.local"),
+                    )
+                    created_ids.append(int(cur.lastrowid))
+            except sqlite3.IntegrityError:
+                pass
+        return created_ids[0] if created_ids else None
 
     def update_credentials(self, user_id: int, new_username: str, new_password_hash: str) -> bool:
         """Cập nhật tên đăng nhập và mật khẩu, tắt cờ must_change_credentials."""
@@ -484,13 +495,17 @@ def main() -> int:
         parser = argparse.ArgumentParser(description="Tạo tài khoản admin OncoVision.")
         parser.add_argument("--username", required=True)
         parser.add_argument("--email", required=True)
+        parser.add_argument("--password", help="Mật khẩu (nếu không cung cấp sẽ hỏi tương tác).")
         parser.add_argument("--db", default=str(CHAT_HISTORY_DB_PATH))
         args = parser.parse_args(sys.argv[2:])
-        password = getpass.getpass("Nhập mật khẩu (ít nhất 12 ký tự): ")
-        confirmation = getpass.getpass("Nhập lại mật khẩu: ")
-        if password != confirmation:
-            print("Mật khẩu nhập lại không khớp.", file=sys.stderr)
-            return 1
+        if args.password:
+            password = confirmation = args.password
+        else:
+            password = getpass.getpass("Nhập mật khẩu (ít nhất 12 ký tự): ")
+            confirmation = getpass.getpass("Nhập lại mật khẩu: ")
+            if password != confirmation:
+                print("Mật khẩu nhập lại không khớp.", file=sys.stderr)
+                return 1
         try:
             password_hash = hash_password(password)
         except ValueError as exc:
