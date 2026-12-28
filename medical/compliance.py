@@ -11,10 +11,14 @@ logger = logging.getLogger(__name__)
 
 MEDICAL_DISCLAIMER = dedent(
     """
-    Cảnh báo y khoa:
+    CẢNH BÁO Y KHOA:
     Hệ thống này chỉ hỗ trợ sàng lọc và nghiên cứu hình ảnh y khoa.
-    Kết quả phân tích tự động không được dùng để tự chẩn đoán, kê đơn hoặc thay thế ý kiến bác sĩ.
+    Kết quả phân tích tự động KHÔNG được dùng để tự chẩn đoán, kê đơn hoặc thay thế ý kiến bác sĩ.
+    Điểm tin cậy của model KHÔNG phải xác suất mắc bệnh.
+    Không phát hiện u KHÔNG có nghĩa là cơ quan bình thường.
+    Công cụ nghiên cứu, CHƯA kiểm chứng lâm sàng.
     Mọi trường hợp nghi ngờ ung thư cần được đánh giá bởi bác sĩ chuyên khoa và xét nghiệm bổ sung.
+    Bác sĩ chẩn đoán hình ảnh cần đọc lại toàn bộ phim trước khi kết luận.
     """
 ).strip()
 

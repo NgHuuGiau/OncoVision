@@ -256,12 +256,16 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
     detections = payload.get("volume_findings") or payload.get("detections", [])
     quality_warnings = payload.get("quality_warnings", [])
 
+    recommendation = payload.get("recommendation", "-")
+    if recommendation == "-" or not recommendation:
+        recommendation = "Bác sĩ chẩn đoán hình ảnh cần đọc lại toàn bộ phim và kết hợp lâm sàng để kết luận chẩn đoán xác định."
+
     summary_data = [
         ["Mã ca bệnh", str(payload.get("patient_code") or payload.get("case_id", "-"))],
         ["Đánh giá lâm sàng", _risk_label(payload.get("risk_level")) if payload.get("clinical_assessment_available") else "Chưa thực hiện"],
         ["Mức độ ưu tiên khám", _malignancy_label(payload)],
         ["Mô hình", str(payload.get("model_name", "-"))],
-        ["Khuyến nghị", str(payload.get("recommendation", "-"))],
+        ["Khuyến nghị", recommendation],
     ]
     if payload.get("review_status") == "approved":
         summary_data.extend([
@@ -279,7 +283,7 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
 
-    findings_rows = [[Paragraph("<b>Nhãn model</b>", body_style), Paragraph("<b>Điểm dự đoán</b>", body_style), Paragraph("<b>Vị trí (nếu có)</b>", body_style)]]
+    findings_rows = [[Paragraph("<b>Nhãn model</b>", body_style), Paragraph("<b>Điểm tin cậy model</b><br/><font size='8'>(KHÔNG phải xác suất mắc bệnh)</font>", body_style), Paragraph("<b>Vị trí (nếu có)</b>", body_style)]]
     if detections:
         for item in detections:
             findings_rows.append([
@@ -322,6 +326,21 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
             "Kết quả chỉ có ý nghĩa nếu ảnh thực tế là ảnh của nhóm ung thư đã chọn."
         )
 
+    # 2D model limitation warning
+    input_dimension = payload.get("input_dimension", "2d")
+    input_dim_warning_text = ""
+    if input_dimension == "2d":
+        input_dim_warning_text = (
+            "⚠️ CẢNH BÁO: Model phân loại ảnh 2D đơn lẻ, KHÔNG đủ cơ sở để chẩn đoán MRI đa chuỗi "
+            "(T1, T2, FLAIR, T1 tiêm thuốc tương phản, v.v.). "
+            "Kết quả chỉ mang tính tham khảo préliminer."
+        )
+
+    # Default recommendation: bác sĩ đọc lại toàn bộ phim
+    recommendation = payload.get("recommendation", "-")
+    if recommendation == "-" or not recommendation:
+        recommendation = "Bác sĩ chẩn đoán hình ảnh cần đọc lại toàn bộ phim và kết hợp lâm sàng để kết luận chẩn đoán xác định."
+
     story = [
         Paragraph("Báo cáo kết quả phân tích hình ảnh y khoa", title_style),
         Spacer(1, 0.4 * cm),
@@ -334,6 +353,15 @@ def _render_pdf_with_reportlab(pdf_path: Path, payload: dict[str, Any], mods: di
         Paragraph(warning_items, body_style),
         Spacer(1, 0.4 * cm),
     ]
+    if modality_warning_text:
+        story.append(Paragraph(modality_warning_text, body_style))
+        story.append(Spacer(1, 0.2 * cm))
+    if target_warning_text:
+        story.append(Paragraph(target_warning_text, body_style))
+        story.append(Spacer(1, 0.2 * cm))
+    if input_dim_warning_text:
+        story.append(Paragraph(input_dim_warning_text, body_style))
+        story.append(Spacer(1, 0.2 * cm))
     if modality_warning_text:
         story.append(Paragraph(modality_warning_text, body_style))
         story.append(Spacer(1, 0.2 * cm))
