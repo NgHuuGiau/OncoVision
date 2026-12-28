@@ -19,6 +19,13 @@ from medical.network_policy import resolve_pretrained
 
 logger = logging.getLogger(__name__)
 
+# Allow trusted local checkpoint classes for PyTorch 2.6+ weights_only loading
+try:
+    from ultralytics.nn.tasks import ClassificationModel
+    torch.serialization.add_safe_globals([ClassificationModel])
+except Exception:
+    pass
+
 
 class _CerviGuardBackbone(nn.Module):
     """CerviGuard colposcopy CNN truc quan (smartclover/cerviguard_lesion): tra ve dac trung 128 chieu.

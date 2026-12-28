@@ -323,7 +323,7 @@ def probe_runtime_capability(
                     result = (False, f"không predict được ({type(exc).__name__}: {_short(exc)})")
                 else:
                     result = (True, "")
-    elif kind == "volume":
+    elif kind in ("volume", "volume_model"):
         try:
             from medical.volume_inference import VolumeModelManifest, load_volume_model
 

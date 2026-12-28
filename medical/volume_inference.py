@@ -18,6 +18,13 @@ import torch.nn.functional as F
 
 logger = logging.getLogger(__name__)
 
+# Allow trusted local checkpoint classes for PyTorch 2.6+ weights_only loading
+try:
+    from ultralytics.nn.tasks import ClassificationModel
+    torch.serialization.add_safe_globals([ClassificationModel])
+except Exception:
+    pass
+
 # Cache cho volume load failures — chỉ log lỗi 1 lần mỗi file
 _VOLUME_LOAD_FAILURE_CACHE: dict[str, str] = {}
 
