@@ -441,10 +441,10 @@ def _load_regular_checkpoint(path: str, device: torch.device) -> torch.nn.Module
         source_path = Path(path).resolve()
         is_trusted = any(source_path.is_relative_to(d) for d in trusted_dirs if d.exists())
         
-        if not is_trusted or os.environ.get("ONCOVISION_ALLOW_UNSAFE_CHECKPOINT") != "1":
+        if not is_trusted:
             raise RuntimeError(
-                f"Checkpoint {path} chỉ nạp được bằng weights_only=True. Nếu đây là checkpoint "
-                f"legacy local đáng tin cậy, đặt ONCOVISION_ALLOW_UNSAFE_CHECKPOINT=1 để cho phép."
+                f"Checkpoint {path} không nằm trong thư mục tin cậy. Chỉ cho phép nạp checkpoint "
+                f"từ models/pretrained/ hoặc cancers/."
             ) from e
         
         # Trusted local file + explicit opt-in - log warning and load with weights_only=False
