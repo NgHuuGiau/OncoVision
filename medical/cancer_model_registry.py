@@ -268,16 +268,42 @@ def probe_runtime_capability(
                 load_cnn_classifier,
             )
 
-            # Probe không được dùng cache toàn cục: tránh ghim model vào GPU memory
-            # khi chạy system_status trên mọi request /api/analyze.
-            if is_cnn_classifier_path(source):
-                loaded = load_cnn_classifier(source, use_cache=False)
-            else:
+            # Thử load_medical_classifier trước (xử lý cả Ultralytics YOLO
+            # classification format và CNN classifier format của OncoVision).
+            # Nếu thất bại, fall back sang is_cnn_classifier_path/load_cnn_classifier.
+            loaded = None
+            try:
                 loaded = load_medical_classifier(source)
-                if isinstance(loaded, UltralyticsClassifierModel):
-                    import numpy as np
+            except Exception:
+                pass
 
-                    loaded.predict(np.zeros((320, 320, 3), dtype=np.uint8), top_k=1)
+            if loaded is None:
+                if is_cnn_classifier_path(source):
+                    loaded = load_cnn_classifier(source, use_cache=False)
+                else:
+                    # Kiểm tra checkpoint thiếu key gì để báo lỗi chi tiết
+                    try:
+                        import torch
+
+                        cp = torch.load(source, map_location="cpu", weights_only=True)
+                        if isinstance(cp, dict):
+                            required = {"model_state_dict", "class_labels", "num_classes"}
+                            missing = sorted(required - set(cp.keys()))
+                            if missing:
+                                raise RuntimeError(
+                                    f"Checkpoint thiếu {', '.join(missing)}, không thể nạp runtime"
+                                )
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
+                    raise RuntimeError("Checkpoint không thể nạp được runtime")
+
+            if isinstance(loaded, UltralyticsClassifierModel):
+                import numpy as np
+
+                loaded.predict(np.zeros((320, 320, 3), dtype=np.uint8), top_k=1)
+
             if not _labels_match(getattr(loaded, "class_labels", None), expected):
                 result = (False, "nhãn classifier không khớp active catalog")
                 _PROBE_CACHE[key] = result
