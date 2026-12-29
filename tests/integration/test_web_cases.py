@@ -175,7 +175,7 @@ class WebCaseRoutesTests(unittest.TestCase):
                 data={"image_path": "scan.png", "target_key": "thyroid"},
                 headers={"X-CSRF-Token": self.csrf},
             )
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 200)
 
     def test_clinician_analysis_assigns_new_case_to_self(self) -> None:
         clinician, csrf = self.login_as("clinician01", "ValidClinicianPass123!")
